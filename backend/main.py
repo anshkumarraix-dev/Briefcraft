@@ -5,7 +5,7 @@ import os
 import re
 import time
 from collections import deque
-from datetime import datetime, timezone
+from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -16,6 +16,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# Read only the server allowlist from the optional private project file.
+local = Path(__file__).resolve().parents[1] / ".env.local"
+if local.is_file():
+    for line in local.read_text(encoding="utf-8-sig").splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() in {"WEB_ORIGIN", "GEMINI_API_KEY", "GEMINI_MODEL", "DAILY_AI_CALL_LIMIT",
+                            "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ENABLE_FREE_REVIEW"}:
+            os.environ.setdefault(name.strip(), value.strip().strip("'\""))
+    del local
+
 ORIGIN = os.getenv("WEB_ORIGIN", "http://localhost:5173")
 if not re.fullmatch(r"https://[a-z0-9.-]+|http://localhost:\d{1,5}", ORIGIN):
     raise RuntimeError("Set one exact WEB_ORIGIN")
@@ -25,8 +35,55 @@ LIMIT = max(0, min(int(os.getenv("DAILY_AI_CALL_LIMIT", "0")), 100))
 api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 calls: deque[float] = deque()
 active: dict[str, asyncio.Task] = {}
-day = ""
-used = 0
+DB = os.getenv("SUPABASE_URL", "")
+SERVICE = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+ENABLED = os.getenv("ENABLE_FREE_REVIEW") == "true"
+peers: dict[str, deque] = {}
+
+
+def permit(peer):
+    # Only the direct peer is trusted. Proxied visitors may share a bucket.
+    now = time.monotonic()
+    for key in list(peers):
+        if peers[key][-1] <= now - 60:
+            del peers[key]
+    if peer not in peers and len(peers) >= 2048:
+        return False
+    bucket = peers.setdefault(peer, deque())
+    while bucket and bucket[0] <= now - 60:
+        bucket.popleft()
+    if len(bucket) >= 20:
+        return False
+    bucket.append(now)
+    return True
+
+
+async def reserve():
+    if not ENABLED or not SERVICE or not re.fullmatch(r"https://[a-z0-9-]+\.supabase\.co", DB):
+        return None
+    headers = {"apikey": SERVICE, "Authorization": "Bearer " + SERVICE}
+    async with asyncio.timeout(4), httpx.AsyncClient(timeout=3, trust_env=False) as client:
+        response = await client.post(DB + "/rest/v1/rpc/reserve_briefready_review",
+                                     json={"daily_cap": LIMIT}, headers=headers)
+        response.raise_for_status()
+        result = response.json()
+        return result if type(result) is bool else None
+
+
+async def guarded_generate(text):
+    try:
+        reserved = await reserve()
+    except Exception:
+        return error("budget_unavailable", 503)
+    if reserved is not True:
+        return error("busy", 429) if reserved is False else error("local_only", 503)
+    return await generate(text)
+
+
+def unique_fields(items):
+    if len(dict(items)) != len(items):
+        raise ValueError("Duplicate field")
+    return dict(items)
 
 
 class Strict(BaseModel):
@@ -90,7 +147,9 @@ async def invalid(request, exc):
 @api.middleware("http")
 async def guard(request: Request, next_call):
     if request.method == "POST":
-        if request.headers.get("origin", ORIGIN) != ORIGIN:
+        if not permit(request.client.host if request.client else "unknown"):
+            return error("busy", 429)
+        if request.headers.getlist("origin") != [ORIGIN]:
             return error("origin", 403)
         if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
             return error("json_required", 415)
@@ -100,7 +159,7 @@ async def guard(request: Request, next_call):
                 return error("too_large", 413)
             body.extend(part)
         try:
-            parsed = json.loads(body.decode())
+            parsed = json.loads(body.decode(), object_pairs_hook=unique_fields)
             json.dumps(parsed, ensure_ascii=False, allow_nan=False).encode()
             if not isinstance(parsed, dict) or parsed.get("consent") is not True or type(parsed.get("schemaVersion")) is not int:
                 return error("check_consent", 422)
@@ -110,6 +169,7 @@ async def guard(request: Request, next_call):
     return await next_call(request)
 
 
+@api.get("/")
 @api.get("/health")
 def health():
     return {"status": "ok"}
@@ -160,26 +220,23 @@ def admit(review, text):
 
 @api.post("/api/v1/analyze")
 async def analyze(a: Analyze):
-    global day, used
     if not KEY or not LIMIT or not re.fullmatch(r"gemini-[a-z0-9.-]+", MODEL):
         return error("local_only", 503)
-    today = datetime.now(timezone.utc).date().isoformat()
-    if today != day:
-        used, day = 0, today
     now = time.monotonic()
     while calls and calls[0] <= now - 60:
         calls.popleft()
     text = a.source.text
     if text not in active:
-        if used >= LIMIT or len(calls) >= 5 or len(active) >= 2:
+        if len(calls) >= 5 or len(active) >= 2:
             return error("busy", 429)
         calls.append(now)
-        used += 1
-        task = asyncio.create_task(generate(text))
+        task = asyncio.create_task(guarded_generate(text))
         active[text] = task
         task.add_done_callback(lambda t: active.pop(text, None))
     try:
         review = await asyncio.shield(active[text])
+        if isinstance(review, JSONResponse):
+            return review
         result = admit(review, text)
     except Exception:
         return error("review_unavailable", 502)
@@ -202,6 +259,6 @@ cors = CORSMiddleware(api, allow_origins=[ORIGIN], allow_methods=["GET", "POST"]
 async def app(scope, receive, send):
     async def secure(event):
         if event["type"] == "http.response.start":
-            event["headers"].extend([(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff")])
+            event["headers"].extend([(b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"), (b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff")])
         await send(event)
     await cors(scope, receive, secure)
