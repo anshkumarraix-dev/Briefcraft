@@ -1,0 +1,23 @@
+project_id = "briefready"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 100
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 17
+
+[auth]
+enabled = true
+site_url = "http://localhost:5173"
+enable_signup = true
+enable_anonymous_sign_ins = true
+jwt_expiry = 3600
+
+[auth.rate_limit]
+anonymous_users = 30
