@@ -92,3 +92,18 @@ class Tests(unittest.TestCase):
             for _ in range(20):
                 self.assertEqual(self.post().status_code, 503)
             self.assertEqual(self.post().status_code, 429)
+
+    def test_database_headers(self):
+        with patch.object(m, 'SERVICE', 'sb_secret_' + 'test-only'):
+            self.assertEqual(set(m.database_headers()), {'apikey'})
+        with patch.object(m, 'SERVICE', 'legacy'):
+            self.assertEqual(m.database_headers()['Authorization'], 'Bearer legacy')
+
+    def test_private_input_held_before_provider(self):
+        with patch.multiple(m, KEY='test', MODEL='gemini-test', LIMIT=2), patch.object(m,'generate') as provider:
+            for text in ['Internal only: confidential rate', 'Contact a@example.com', 'Password: demo']:
+                response = self.post(source={**self.data['source'],'text':text})
+                self.assertEqual(response.status_code,422)
+                self.assertNotIn(text,response.text)
+            self.reserve.assert_not_called()
+            provider.assert_not_called()
