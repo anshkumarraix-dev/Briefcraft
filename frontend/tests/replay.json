@@ -1,0 +1,23 @@
+{
+  "restaurant": "I need a modern website for my restaurant. Customers should be able to book tables and receive confirmation. Include a food gallery and contact form. No online payments for now. My budget is ₹25,000 and I need it completed quickly.",
+  "negation": "We do not need a blog. Customers must not be able to pay online. Do not add login.",
+  "deadline": "Build a portfolio website. Deadline: 10 May. Deadline: 20 May. Budget: INR 20000. Budget: INR 30000.",
+  "conflict": "Add login. No login. Add a gallery.",
+  "store": "Build a store. Do not include payments. Accept online payments.",
+  "optional": "We would like a gallery, maybe a shop later. Add a logo if the budget allows.",
+  "price": "Build a landing page for $499.99. Launch by 15/04/2027.",
+  "booking": "Create a website with a booking form. Customers select their own slots. Do not send any email.",
+  "hindi": "हमें एक वेबसाइट चाहिए। 5 पेज बनाएं। बजट ₹30,000 है। ऑनलाइन भुगतान नहीं चाहिए।",
+  "hinglish": "Mujhe ek website chahiye. Login nahi chahiye. Budget 20k hai. Jaldi chahiye.",
+  "question": "Can you design a website with a booking form? We want to launch next week.",
+  "outcome": "Build a landing page and contact form. Send all enquiries to sales@example.com.",
+  "boundary": "Build a website without login or payment. Add a gallery.",
+  "contradiction": "Build a site with 3 pages. Actually make that 5 pages.",
+  "mixed": "Add a contact form and email me the responses. No automated emails to customers.",
+  "long": "Create a website with a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, a gallery of photos, no login.",
+  "dates": "Build a site. Launch by 10 May. Launch by 20 May.",
+  "block": "Build a mobile app. No ads. Add ads.",
+  "reference": "Build a site like Stripe, but no payments.",
+  "labels": "Deliverables: Logo, website, 3 posters. Deadline: 1 March. Budget: ₹12,000.",
+  "channel": "Add a contact form. Visitors should get confirmation."
+}
