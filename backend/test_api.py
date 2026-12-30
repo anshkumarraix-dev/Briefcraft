@@ -107,3 +107,23 @@ class Tests(unittest.TestCase):
                 self.assertNotIn(text,response.text)
             self.reserve.assert_not_called()
             provider.assert_not_called()
+
+    def test_second_pass_is_grounded_only_in_request(self):
+        import json
+        draft = "Agreed work | Build a website. Publish tomorrow."
+        with patch.multiple(m, KEY='test', MODEL='gemini-test', LIMIT=2), patch.object(m, 'generate') as provider:
+            provider.return_value = m.Review(items=[
+                m.Candidate(quote='tomorrow', question='Is tomorrow agreed?'),
+                m.Candidate(quote='quickly', question='What is the deadline?')])
+            result = self.post(localDraft={'text': draft}).json()
+            self.assertEqual(json.loads(provider.await_args.args[0]),
+                             {'request': self.data['source']['text'], 'localDraft': draft})
+            self.assertEqual([f['quote'] for f in result['findings']], ['quickly'])
+            self.assertTrue(result['partial'])
+            self.assertTrue(result["comparedDraft"])
+
+    def test_draft_privacy_before_reservation(self):
+        with patch.multiple(m, KEY='test', MODEL='gemini-test', LIMIT=2):
+            self.assertEqual(self.post(localDraft={'text':'Internal rate'}).status_code, 422)
+            self.assertEqual(self.post(localDraft={'text':'a'*10001}).status_code, 422)
+            self.reserve.assert_not_called()
