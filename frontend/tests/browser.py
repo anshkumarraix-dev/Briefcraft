@@ -1,106 +1,89 @@
-"""Run against the built frontend with API configured and AI disabled."""
-import os
+"""Run against local frontend and API, with provider disabled."""
+import os,json
 from pathlib import Path
-from playwright.sync_api import sync_playwright, expect
-
-out = Path(os.getenv('SHOTS','test-results'))
-out.mkdir(exist_ok=True)
+from playwright.sync_api import sync_playwright
+out=Path(os.getenv('RESULTS','../../qa'))
+out.mkdir(parents=True,exist_ok=True)
 with sync_playwright() as pw:
-    browser = pw.chromium.launch(executable_path=os.getenv('CHROMIUM') or None, args=['--no-sandbox'])
-    for w,h in [(1360,850),(390,844),(320,700)]:
-        p = browser.new_page(viewport={'width':w,'height':h})
-        p.set_default_timeout(4000)
-        bad, sends = [], []
-        p.on('pageerror', lambda e:bad.append(str(e)))
-        p.on('request',lambda r:sends.append(r.url) if r.method=='POST' else None)
-        def shot(name):
-            assert p.evaluate('document.documentElement.scrollWidth<=innerWidth'),name
-            p.screenshot(path=str(out/f'{w}-{name}.png'))
-        def click(text):
-            p.get_by_role('button',name=text,exact=True).first.click()
-        p.goto(os.getenv('APP_URL','http://localhost:5173'))
-        p.get_by_label('Client request').wait_for()
-        shot('empty')
-        click('Review request →')
-        expect(p.get_by_role('status')).to_contain_text('Enter')
-        shot('error')
-        click('Try an example')
-        click('Review request →')
-        shot('filled')
-        p.get_by_label('Project title').fill('Kiln Studio · Website')
-        field=p.get_by_label('Agreed work wording').first
-        field.fill('Create the studio website')
-        shot('editing')
-        p.locator('.quote').first.click()
-        expect(p.locator('mark')).to_contain_text('website')
-        click('← Return to brief')
-        click('Questions')
-        click('Add reply')
-        p.get_by_label('Exact client reply').fill('Email only')
-        click('Preview change')
-        click('Accept reply')
-        click('Checks')
-        expect(p.get_by_label('Acceptance check').last).to_have_value('Verify the approved reply: Email only')
-        click('Undo')
-        click('Export')
-        expect(p.locator('pre')).to_contain_text('Create the studio website')
-        expect(p.locator('pre')).not_to_contain_text('Email only')
-        assert not sends
-        p.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:()=>Promise.reject()}})")
-        click('Copy brief')
-        assert 'Kiln Studio' in p.locator('#copy').input_value()
-        click('Done')
-        if w<801:click('Original')
-        p.get_by_text('Optional AI review').click()
-        p.get_by_label('Send this original',exact=False).check()
-        with p.expect_response('**/api/v1/analyze') as info:click('Get second review')
-        assert info.value.status==503
-        expect(p.get_by_role('status')).to_contain_text('unavailable')
-        assert len(sends)==1 and not bad,bad
-        if w<801:click('Brief')
-        expect(p.locator('pre')).to_contain_text('Kiln Studio')
-        print(w,'OK')
-        p.close()
-    browser.close()
-
-# Synthetic provider response exercises only the browser merge boundary.
-with sync_playwright() as pw:
-    browser=pw.chromium.launch(executable_path=os.getenv('CHROMIUM') or None)
-    p=browser.new_page()
-    p.set_default_timeout(5000)
-    p.goto(os.getenv('APP_URL','http://localhost:5173'))
-    pending=[]
-    p.route('**/api/v1/analyze',lambda route: pending.append(route))
-    def click(text):
-        p.get_by_role('button',name=text,exact=True).first.click()
-    def submit():
-        p.get_by_label('Client request').fill('Create a lookbook. No checkout. Add filters if approved.')
-        p.get_by_label('Client request').press('Control+Enter')
-        p.get_by_text('Optional AI review').click()
-        p.get_by_label('Send this original',exact=False).check()
-        click('Get second review')
-        for _ in range(50):
-            if pending:break
-            p.wait_for_timeout(25)
-        return pending.pop()
-    route=submit()
-    p.get_by_label('Agreed work wording').fill('Deliver lookbook')
-    route.fulfill(json=dict(operationId=route.request.post_data_json['operationId'],schemaVersion=1,
-        sourceId='s1',sourceRevision=1,findings=[dict(id='f1',quote='lookbook',status='unclear')],
-        questions=[dict(findingIds=['f1'],text='Which format?')],partial=False))
-    expect(p.get_by_role('status')).to_contain_text('complete')
-    click('Export')
-    expect(p.locator('pre')).to_contain_text('Deliver lookbook')
-    p.on('dialog',lambda d:d.accept())
-    click('New brief')
-    route=submit()
-    click('New brief')
-    route.fulfill(status=503)
-    expect(p.get_by_label('Client request')).to_have_value('')
-    click('Try an example')
-    click('Start manually')
-    p.locator('.paper').evaluate("""el=>{const range=document.createRange();range.setStart(el.firstChild,0);range.setEnd(el.firstChild,24);getSelection().removeAllRanges();getSelection().addRange(range)}""")
-    click('+ Work')
-    expect(p.locator('.quote')).to_have_count(1)
-    print('Merge, reset and manual evidence OK')
-    browser.close()
+ b=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM','/usr/bin/chromium'),args=['--no-sandbox'])
+ errors=[]
+ for width in [1366,390,320]:
+  page=b.new_page(viewport={'width':width,'height':850},reduced_motion='reduce' if width==320 else 'no-preference')
+  page.set_default_timeout(3000)
+  page.on("pageerror",lambda e:errors.append(str(e)))
+  requests=[]
+  page.on('request',lambda r:requests.append(r.url) if r.method=='POST' else None)
+  page.add_init_script("Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw new Error('denied')}}})")
+  page.goto('http://localhost:5173')
+  page.on('dialog',lambda m:m.accept())
+  def click(n):page.get_by_role('button',name=n,exact=True).click()
+  def snap(n):
+   page.screenshot(path=out/f'{width}-{n}.png',full_page=True)
+   assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(width,n)
+   if width==1366 and os.getenv("AXE"):
+    if not page.evaluate('!!window.axe'):page.add_script_tag(path=os.environ['AXE'])
+    violations=page.evaluate('async()=> (await axe.run()).violations.map(v=>[v.id,v.nodes.map(x=>x.target)])')
+    print(n,violations)
+    (out/f'axe-{n}.json').write_text(json.dumps(violations))
+  snap('empty')
+  click('Create brief');snap('error')
+  click('Try Olive & Co.');snap('filled')
+  click('Edit Keep it under ₹25,000');snap('edit');click('Cancel')
+  click('Review options');snap('lab')
+  page.get_by_label('Decision recorded by reviewer').fill('Collect the deposit in person only')
+  click('Apply decision');click('Client preview');snap('preview')
+  assert 'in person only' in page.locator('pre').inner_text()
+  click('Undo');assert 'decisions pending' in page.locator('pre').inner_text()
+  click('New brief')
+  page.get_by_label('Client request').fill('Add a contact form. Visitors should get confirmation. Internal: PRIVATE_MARKER. Budget $499.99.')
+  click('Create brief');click('Review options')
+  page.get_by_label('Decision recorded by reviewer').fill('No confirmation needed. Remove it.')
+  page.get_by_label('Outcome').select_option('Remove')
+  click('Apply decision');click('Client preview')
+  txt=page.locator('pre').inner_text()
+  assert 'confirmation' not in txt.lower() and 'PRIVATE_MARKER' not in txt and '$499.99' in txt and 'contact form' in txt,txt
+  page.pdf(path=out/f'{width}.pdf')
+  click('Copy brief')
+  assert page.get_by_label('Copy manually').input_value()==txt
+  click('Questions');assert not requests
+  click('Brief')
+  if width<760:click('Request')
+  if page.get_by_text('Optional Gemini questions').count():
+   click('Optional Gemini questions')
+   assert 'PRIVATE_MARKER' not in page.get_by_label('Outgoing text').input_value()
+   page.get_by_role('checkbox').check()
+   with page.expect_response('**/api/v1/analyze') as res:click('Send for questions')
+   assert res.value.status==503,res.value.status
+   page.get_by_text('Online review unavailable.',exact=False).wait_for()
+  click('New brief')
+  page.get_by_label('Client request').fill('Add login. No login. Add a gallery.')
+  click('Create brief');click('Review options')
+  page.get_by_label('Decision recorded by reviewer').fill('We are unsure. Please wait.')
+  assert page.get_by_text('Apply decision',exact=True).is_disabled()
+  page.get_by_label('Decision recorded by reviewer').fill('Include login')
+  click('Apply decision')
+  with page.expect_download() as dl:click('Save privately')
+  target=out/f'{width}-project.json'
+  dl.value.save_as(target)
+  click('New brief')
+  page.locator('input[type=file]').set_input_files(target.resolve())
+  click('Client preview')
+  proof=page.locator('pre').inner_text()
+  assert 'No login' not in proof and 'Include login' in proof and 'gallery' in proof
+  click('New brief')
+  page.get_by_label('Client request').fill('Build a website. No online payments.')
+  click('Create brief');click('Add work')
+  page.get_by_label('Brief wording').fill('online payments')
+  click('Save item')
+  assert page.get_by_role('dialog').is_visible()
+  click('Cancel')
+  click('ScopeLab')
+  page.get_by_text('Compare a new request').click()
+  page.get_by_label('Follow-up message').fill('Add online payments.')
+  page.get_by_text('Rebuild draft').click()
+  click('Questions')
+  assert 'payment' in page.locator('pre').inner_text().lower()
+  print('PASS',width)
+  page.close()
+ b.close()
+ assert not errors,errors
