@@ -25,12 +25,15 @@ export type Row = {
   reply?: string;
   ai?: boolean;
   reason: string;
+  related?: string[];
+  occurrences?: number[];
 };
 export type Draft = {
   source: string;
   title: string;
   rows: Row[];
   partial: boolean;
+  warnings?: string[];
 };
 export const channel =
   "Should visitors see confirmation on the page, receive an email, get both, or use another method?";
@@ -43,6 +46,14 @@ export function acceptance(text: string) {
     [
       /\bconfirm(?:ation|ed)?\b/i,
       "Verify confirmation occurs only after success. Check the channel against the approved decision.",
+    ],
+    [
+      /\bbooking page\b/i,
+      "Complete a booking and check the date, availability and submitted details.",
+    ],
+    [
+      /\bdeposit\b.*\bin person\b/i,
+      "Confirm the page explains in-person collection and requests no payment online.",
     ],
     [
       /\bwebsite\b/i,
@@ -102,7 +113,7 @@ const negative =
 const uncertain =
   /\b(?:if|unless|maybe|could|might|perhaps|would consider|possibly|optional|depends|pending|or|not sure|ideally|subject to|tbd|preferably|thinking about|consider)\b|\?/i;
 const action =
-  /^(?:(?:the (?:app|system|website|site|product)|please|also|we|i|they|the client|you|visitors?|users?|customers?|our team|must|should|can|to|will|would like to)\s+)*(?:build|make|design|need|want|deliver|create|add|include|provide|implement|support|develop|write|set up|enable|get|receive|show|send|produce|redesign|integrate|allow|require|display|launch|prepare|install|print|export|supply|offer|update|use|remove|translate|replace|upload|accept|let|sell|collect|book|track|generate|edit|record|animate|turn)\b/i;
+  /^(?:(?:the (?:app|system|website|site|product)|please|also|we|i|they|the client|you|visitors?|users?|customers?|guests?|be able|our team|must|should|can|to|will|would like to)\s+)*(?:build|make|design|need|want|deliver|create|add|include|provide|implement|support|develop|write|set up|enable|get|receive|show|send|produce|redesign|integrate|allow|require|display|launch|prepare|install|print|export|supply|offer|update|use|remove|translate|replace|upload|accept|let|sell|collect|book|track|generate|edit|record|animate|turn)\b/i;
 const terms = [
   "login",
   "search",
@@ -130,26 +141,54 @@ export function analyze(source: string): Draft {
   )
     throw Error("Enter a request of 1–10,000 characters without null bytes.");
   const rows: Row[] = [];
-  let partial = false;
+  const warnings: string[] = [];
+  if (
+    /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(source) ||
+    /\b(nahi|nahin|chahiye|mujhe|jaldi|karna|mat karo)\b/i.test(source)
+  )
+    warnings.push(
+      "Language coverage uncertain. Check every sentence with a fluent reader.",
+    );
+  let partial = !!warnings.length;
   function add(r: Row) {
-    if (rows.length < 40) rows.push(r);
-    else partial = true;
+    if (rows.length < 240) rows.push(r);
+    else if (!warnings.some((w) => w.includes("limit"))) {
+      partial = true;
+      warnings.push(
+        "Review limit reached. Check source from character " +
+          (r.start + 1) +
+          " and split into smaller requests.",
+      );
+    }
   }
-  for (const m of source.matchAll(/[^.!?;\n]+[?]?/gu)) {
+  for (const m of source.matchAll(/(?:[^.!?;\n।]|\.(?=[^\s.!?;]))+[?]?/gu)) {
     const sentence = m[0].trim().replace(/^[-*•]\s*/, "");
     if (!sentence) continue;
     const base = m.index! + m[0].indexOf(sentence);
-    if (Array.from(sentence).length > 320) {
+    if (sentence.length > 320) {
       partial = true;
+      warnings.push(
+        "Long passage at " +
+          (base + 1) +
+          "–" +
+          (base + sentence.length) +
+          ". Check wording before sharing.",
+      );
+    }
+    if (/^(?:internal|private|confidential|note to self)\b/i.test(sentence)) {
+      add(row("Context", sentence, sentence, base, "", "", "Internal note"));
       continue;
     }
+    const list = /^deliverables?\s*:/i.test(sentence);
     const pieces =
       risk.test(sentence) ||
       /\b(if|unless|pending|subject to)\b/i.test(sentence)
         ? [sentence]
-        : sentence.split(
-            /(?:,\s*|\s+)(?:but\s+|and\s+(?=(?:add|include|create|send|show|build|no|do not|maybe|exclude|allow|enable|deliver|provide)\b)|(?=without |no |exclude |maybe |do not ))/i,
-          );
+        : list
+          ? sentence.replace(/^[^:]+:/, "").split(/,|\band\b/i)
+          : sentence.split(
+              /(?:,\s*|\s+)(?:but\s+|and\s+(?=(?:add|include|create|send|show|build|no|do not|maybe|exclude|allow|enable|deliver|provide|launch|email me|(?:a |the )?(?:contact form|gallery|confirmation)|I need)\b)|(?=without |no |exclude |maybe |do not |actually |deadline:|budget:))/i,
+            );
     let cursor = 0;
     for (const piece of pieces) {
       const q = piece.trim();
@@ -168,9 +207,16 @@ export function analyze(source: string): Draft {
       ) {
         reason =
           "Reference or instruction-like wording. Kept outside the scope.";
-      } else if (/^no\s+/i.test(q) && !/[?]|\b(if|maybe)\b/i.test(q)) {
+      } else if (/\b(?:nahi|nahin|chahiye)\b|[\u0900-\u097f]/i.test(q)) {
+        reason = "Language needs manual review.";
+      } else if (
+        /^(?:no|without|exclude|do not|don['’]t)\s+/i.test(q) &&
+        !/[?]|\b(if|maybe)\b/i.test(q)
+      ) {
         kind = "Excluded";
         reason = "Explicitly ruled out.";
+      } else if (/^(?:internal|private|confidential|note to self)\b/i.test(q)) {
+        reason = "Internal note";
       } else if (uncertain.test(q)) {
         kind = "Unclear";
         reason = "Conditional, tentative or a choice.";
@@ -179,14 +225,18 @@ export function analyze(source: string): Draft {
         kind = "Excluded";
         reason = "Negative wording or a later phase. Verify the boundary.";
       } else if (
-        /^(?:budget|deadline|launch date|by |due |cost|price|we (?:will )?(?:provide|supply)|client (?:provides|supplies))|^(?:₹|\$|€)\s*\d/i.test(
+        /^(?:keep it under|launch by|(?:my |our |the )?budget|deadline|launch date|by |due |cost|price|we (?:will )?(?:provide|supply)|client (?:provides|supplies))|^(?:₹|\$|€)\s*\d/i.test(
           q,
         )
       ) {
         kind = "Constraints";
         reason = "Budget, timing or client responsibility.";
       } else if (
-        action.test(q) &&
+        (list ||
+          /^(?:actually make that|contact form|gallery|confirmation|email me|a contact form|a gallery|\d+ pages?)\b/i.test(
+            q,
+          ) ||
+          action.test(q)) &&
         !/\b(?:something|somehow|stuff|anything|everything)\b/i.test(q)
       ) {
         kind = "Agreed work";
@@ -235,47 +285,84 @@ export function analyze(source: string): Draft {
       add(row(kind, label, q, start, question, "", reason));
     }
   }
-  for (const term of terms) {
-    const matching = rows.filter(
-      (r) =>
-        new RegExp("\\b" + term + "s?\\b", "i").test(r.quote) &&
-        ["Agreed work", "Excluded"].includes(r.kind),
-    );
-    if (new Set(matching.map((r) => r.kind)).size > 1)
-      for (const [i, r] of matching.entries()) {
-        r.kind = "Conflict";
-        r.reason = "Both included and excluded.";
-        r.question = i
-          ? ""
-          : "Should " + term + " be included in this release?";
-      }
+  function conflict(key: string, matches: Row[], ask: string) {
+    matches.forEach((r, i) => {
+      r.kind = "Conflict";
+      r.key = key;
+      r.reason = "Review these statements together.";
+      r.question = i ? "" : ask;
+    });
   }
-  for (const pattern of [
-    /\b\d+[\s-]*(?:pages?|screens?)\b/i,
-    /(?:₹|\$|€)\s*\d[\d,]*/,
-    /\b(?:by|deadline|due)\s+\w+(?:\s+\d+)?/i,
-  ]) {
-    const matches = rows.filter(
+  const scope = () =>
+    rows.filter((r) =>
+      ["Agreed work", "Constraints", "Excluded"].includes(r.kind),
+    );
+  for (const [key, pattern] of [
+    ["budget", /(?:INR|USD|Rs\.?|₹|\$|€)\s*[\d,]+(?:\.\d+)?/i],
+    [
+      "deadline",
+      /\b(?:launch by|by|deadline|due)\s*:?\s*(\d+[\/.-]\d+[\/.-]\d+|\d+\s+[a-z]+|[a-z]+(?:\s+\d+)?)/i,
+    ],
+    ["pages", /\b(\d+)[ -]*pages?\b/i],
+    ["screens", /\b(\d+)[ -]*screens?\b/i],
+  ] as const) {
+    const hits = scope().filter(
+      (r) => pattern.test(r.quote) && r.kind !== "Excluded",
+    );
+    const values = hits.map((r) => {
+      const m = r.quote.match(pattern)!;
+      return (m[1] || m[0])
+        .toLowerCase()
+        .replace(/[\s,]/g, "")
+        .replace(/inr|rs\.?/, "₹")
+        .replace("usd", "$");
+    });
+    if (new Set(values).size > 1)
+      conflict(
+        key,
+        hits,
+        "Which " +
+          key +
+          " should we use? " +
+          hits.map((r) => r.quote).join(" / "),
+      );
+  }
+  const deposit = rows.filter(
+    (r) =>
+      /\bdeposit\b/i.test(r.quote) &&
+      /checkout|online/i.test(r.quote) &&
+      r.kind !== "Context",
+  );
+  const noPay = scope().filter(
+    (r) => r.kind === "Excluded" && /payment|pay online/i.test(r.quote),
+  );
+  if (deposit.length && noPay.length)
+    conflict(
+      "deposit",
+      [...new Set([...noPay, ...deposit])],
+      "Should guests pay a deposit online, in person, or another way?",
+    );
+  for (const term of [...terms, "ad", "confirmation"]) {
+    const matching = scope().filter(
       (r) =>
-        ["Agreed work", "Constraints"].includes(r.kind) &&
-        pattern.test(r.quote),
+        r.kind !== "Constraints" &&
+        new RegExp("\\b" + term + "s?\\b", "i").test(r.quote),
     );
     if (
-      new Set(
-        matches.map((r) =>
-          r.quote
-            .match(pattern)![0]
-            .toLowerCase()
-            .replace(/(\d)-/, "$1 ")
-            .replace(/s$/, ""),
-        ),
-      ).size > 1
-    )
-      matches.forEach((r, i) => {
-        r.kind = "Conflict";
-        r.reason = "Different values need reconciliation.";
-        r.question = i ? "" : "Which value applies to this release?";
-      });
+      term === "email" &&
+      matching.every((r) => /customers?|staff|email me/i.test(r.quote))
+    ) {
+      const customer = matching.filter((r) => /customers?/i.test(r.quote));
+      if (new Set(customer.map((r) => r.kind)).size < 2) continue;
+    }
+    if (new Set(matching.map((r) => r.kind)).size > 1)
+      conflict(
+        "include-" + term,
+        matching,
+        "Should " +
+          (term === "ad" ? "ads" : term) +
+          " be included in this release?",
+      );
   }
   const agreed = rows
     .filter((r) => r.kind === "Agreed work")
@@ -302,7 +389,10 @@ export function analyze(source: string): Draft {
   }
   if (
     /\bform\b/i.test(agreed) &&
-    !/\b(route|inbox|crm|store|send to|forward|destination)\b/i.test(source)
+    !/\S+@\S+\.\S+/.test(source) &&
+    !/\b(route|inbox|email me|crm|store|send to|forward|destination)\b/i.test(
+      source,
+    )
   )
     gap(
       "destination",
@@ -316,6 +406,19 @@ export function analyze(source: string): Draft {
     )
   )
     gap("channel", "Confirmation method", channel);
+  if (
+    /\b(book (?:a |the )?tables?|table bookings?|reserve (?:a )?table|table reservations?)\b/i.test(
+      agreed,
+    ) &&
+    !/\b(instant(?:ly)?|manual(?:ly)?|staff approval|request only)\b/i.test(
+      agreed,
+    )
+  )
+    gap(
+      "booking",
+      "Reservation policy",
+      "Should a table be reserved immediately or only after staff approval?",
+    );
   if (!agreed && !rows.some((r) => r.question))
     gap(
       "outcome",
@@ -326,12 +429,29 @@ export function analyze(source: string): Draft {
   for (const r of rows)
     if (r.question) {
       if (seen.has(r.question)) r.question = "";
-      else if (seen.size >= 10) {
-        partial = true;
-        r.question = "";
-      } else seen.add(r.question);
+      else seen.add(r.question);
     }
-  return { source, title: "Project brief", rows, partial };
+  for (const r of rows.filter(
+    (r) => r.key === "channel" && r.kind === "Missing",
+  ))
+    r.related = rows
+      .filter((x) => x.kind === "Agreed work" && /confirm/i.test(x.text))
+      .map((x) => x.id);
+  const unique = new Map<string, Row>();
+  for (const r of rows) {
+    const k = JSON.stringify([r.kind, r.key, r.quote || r.text]);
+    const prior = unique.get(k);
+    if (prior && r.quote) {
+      (prior.occurrences ??= [prior.start]).push(r.start);
+    } else unique.set(k, r);
+  }
+  return {
+    source,
+    title: "Project brief",
+    rows: [...unique.values()],
+    partial,
+    warnings,
+  };
 }
 export function checks(rows: Row[]) {
   return rows.filter((r) => !r.removed && r.kind === "Agreed work");
@@ -342,28 +462,38 @@ export function questions(rows: Row[]) {
     .sort((a, b) => priority(a) - priority(b));
 }
 function priority(r: Row) {
-  return r.key === "channel"
-    ? -1
-    : r.kind === "Conflict"
-      ? 0
-      : ["pages", "destination", "date", "outcome"].includes(r.key)
-        ? 1
-        : 2;
+  return r.key === "booking"
+    ? -2
+    : r.key === "channel"
+      ? -1
+      : r.kind === "Conflict"
+        ? 0
+        : ["pages", "destination", "date", "outcome"].includes(r.key)
+          ? 1
+          : 2;
 }
 export function format(d: Draft, part = "Brief") {
-  const rows = d.rows.filter((r) => !r.removed);
+  const rows = d.rows.filter(
+    (r) => !r.removed && r.kind !== "Context" && (!r.ai || r.selected),
+  );
+  const visible = rows.filter((r) => !r.id.startsWith("check-"));
+  const decisions = [
+    "Approved replies",
+    ...visible
+      .filter((r) => r.reply)
+      .map((r) => "- " + r.text + " — " + r.reply),
+  ];
   const sections = groups
     .map((g) => [
       g,
-      ...rows
-        .filter((r) => r.kind === g)
+      ...visible
+        .filter((r) => r.kind === g && !r.reply)
         .map(
           (r) =>
             "- " +
             r.text +
             (r.ai ? " [AI suggestion]" : "") +
             (r.manual ? " [edited]" : "") +
-            (r.quote ? "  “" + r.quote + "”" : "") +
             (r.reply
               ? " — Client reply: " + r.reply
               : ["Missing", "Conflict", "Unclear"].includes(g)
@@ -390,13 +520,147 @@ export function format(d: Draft, part = "Brief") {
       : part === "Questions"
         ? [qs]
         : [
-            [d.title],
+            [
+              d.title,
+              d.partial ||
+              rows.some(
+                (r) =>
+                  ["Conflict", "Missing", "Unclear"].includes(r.kind) &&
+                  !r.reply,
+              )
+                ? "Draft · decisions pending"
+                : "Reviewed scope",
+            ],
             ...(d.partial ? [["Partial review — verify original"]] : []),
             ...sections,
+            ...(decisions.length > 1 ? [decisions] : []),
             tasks,
             qs,
           ]
   )
     .map((s) => s.join("\n"))
-    .join("\n\n");
+    .join("\n\n")
+    .replace(/[\w.+-]+@[\w.-]+/g, "[contact withheld]");
+}
+
+export function affected(d: Draft, r: Row) {
+  return d.rows.filter(
+    (x) =>
+      !x.removed &&
+      (x.id === r.id ||
+        r.related?.includes(x.id) ||
+        (r.kind === "Conflict" && x.kind === "Conflict" && x.key === r.key)),
+  );
+}
+export function decide(
+  d: Draft,
+  r: Row,
+  answer: string,
+  mode: Kind | "Remove",
+) {
+  const value = answer.trim();
+  if (
+    !value ||
+    /\b(?:unsure|not sure|maybe|pending|undecided|please wait|tbd)\b/i.test(
+      value,
+    ) ||
+    !d.rows.includes(r) ||
+    r.removed ||
+    /^(?:we are |i am |i'm )?(?:unsure|not sure|maybe|tbd|don't know|undecided|pending)\b/i.test(
+      value,
+    )
+  )
+    throw Error("Keep an uncertain answer open. Choose Defer.");
+  if (
+    mode === "Agreed work" &&
+    (negative.test(value) ||
+      uncertain.test(value) ||
+      risk.test(value) ||
+      /^remove\b/i.test(value))
+  )
+    throw Error(
+      "Check the wording. Use Remove or Excluded for negative instructions.",
+    );
+  const impacted = affected(d, r);
+  if (
+    mode === "Agreed work" &&
+    r.kind === "Conflict" &&
+    /^(?:yes|ok|okay|sure)[.!]?$/i.test(value)
+  )
+    throw Error("Enter the actual agreed wording.");
+
+  const rows = d.rows.map((x) => {
+    if (!impacted.includes(x)) return x;
+    if (x !== r || mode === "Remove")
+      return { ...x, removed: true, reply: value };
+    return {
+      ...x,
+      kind: mode,
+      related: undefined,
+      question: "",
+      key: "",
+      text: value,
+      check: acceptance(value),
+      done: false,
+      manual: true,
+      selected: true,
+      ai: false,
+      reason: "Recorded by reviewer",
+    };
+  });
+  return { ...d, rows };
+}
+export function restore(raw: string): Draft {
+  const d = JSON.parse(raw);
+  const str = (x: unknown) => typeof x === "string" && x.length <= 30000;
+  if (
+    !d ||
+    !str(d.title) ||
+    !str(d.source) ||
+    !Array.isArray(d.rows) ||
+    d.rows.length > 500 ||
+    typeof d.partial !== "boolean" ||
+    (d.warnings !== undefined &&
+      (!Array.isArray(d.warnings) || !d.warnings.every(str)))
+  )
+    throw Error();
+  analyze(d.source);
+  const ids = new Set();
+  for (const r of d.rows) {
+    if (
+      !r ||
+      !r.id ||
+      ![
+        r.id,
+        r.kind,
+        r.key,
+        r.reason,
+        r.check,
+        r.quote,
+        r.question,
+        r.text,
+      ].every(str) ||
+      !groups.includes(r.kind) ||
+      ids.has(r.id) ||
+      !Number.isInteger(r.start) ||
+      (r.quote &&
+        d.source.slice(r.start, r.start + r.quote.length) !== r.quote) ||
+      (r.reply !== undefined && !str(r.reply)) ||
+      [r.done, r.selected, r.ai, r.manual, r.removed].some(
+        (v) => v !== undefined && typeof v !== "boolean",
+      ) ||
+      (r.related !== undefined &&
+        (!Array.isArray(r.related) || !r.related.every(str))) ||
+      (r.occurrences !== undefined &&
+        (!Array.isArray(r.occurrences) ||
+          !r.occurrences.every(
+            (n: number) =>
+              Number.isInteger(n) &&
+              d.source.slice(n, n + r.quote.length) === r.quote,
+          )))
+    )
+      throw Error();
+    ids.add(r.id);
+  }
+  return d;
 }
