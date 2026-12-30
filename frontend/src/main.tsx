@@ -1,869 +1,1113 @@
 import { useState, useEffect, useRef } from "react";
-import { acceptance } from "./rules.ts";
 import { createRoot } from "react-dom/client";
+import {
+  ArrowUpRight,
+  ArrowRight,
+  Check,
+  LockKeyhole,
+  Undo2,
+  PenLine,
+  Plus,
+  FileText,
+  Download,
+  ChevronRight,
+} from "lucide-react";
 import {
   analyze,
   checks,
-  format,
-  groups,
   questions,
+  format,
+  acceptance,
+  affected,
+  decide,
+  restore,
   row,
-  type Row,
   type Draft,
+  type Row,
   type Kind,
 } from "./rules.ts";
+import { scenarios, examples } from "./Studio";
 import { review } from "./cloud";
-import { Vault } from "./Vault";
 import "./style.css";
 
 const sample =
-  "We need a modern website for our pottery studio. Include a gallery and add a contact form. Visitors should get confirmation. No online payments. Launch by 16 April.";
-function Field({
-  label,
-  value,
-  onChange,
+  "We need a booking page for Olive & Co. Keep it under ₹25,000 and launch by 10 May. No online payments. Could you take a deposit at checkout?";
+const save = (name: string, value: string) => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([value], { type: "text/plain" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+function Source({
+  d,
+  r,
+  select,
 }: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
+  d: Draft;
+  r?: Row;
+  select: (r: Row) => void;
 }) {
+  const ranges = (r ? affected(d, r) : [])
+    .flatMap((x) =>
+      (x.occurrences || [x.start])
+        .filter((i) => i >= 0 && x.quote)
+        .map((i) => ({ i, end: i + x.quote.length })),
+    )
+    .sort((a, b) => a.i - b.i);
+  let n = 0;
+  const mark = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (mark.current?.getClientRects().length)
+      mark.current.scrollIntoView({ block: "nearest" });
+  }, [r?.id]);
   return (
-    <textarea
-      className="line"
-      aria-label={label}
-      rows={Math.max(1, Math.ceil(value.length / 54))}
-      value={value}
-      maxLength={1500}
-      onChange={(e) => onChange(e.target.value)}
-    />
+    <>
+      <div className="letter" tabIndex={0} aria-label="Original request">
+        {ranges.map(({ i, end }, j) => {
+          if (i < n) return null;
+          const lead = d.source.slice(n, i);
+          n = end;
+          return (
+            <span key={i}>
+              {lead}
+              <mark ref={j === 0 ? mark : null}>{d.source.slice(i, end)}</mark>
+            </span>
+          );
+        })}
+        {d.source.slice(n)}
+      </div>
+      <p className="caption">
+        Original preserved · {Array.from(d.source).length} characters
+      </p>
+      {r && (
+        <p className="note">
+          {r.quote
+            ? r.reason
+            : "No direct quote. This item was inferred or added manually."}
+        </p>
+      )}
+      {d.warnings?.map((w, i) => (
+        <p className="warn" key={i}>
+          {w}
+        </p>
+      ))}
+      <details>
+        <summary>Private context · excluded from client view</summary>
+        {d.rows
+          .filter((x) => x.kind === "Context" && !x.removed)
+          .map((x) => (
+            <button key={x.id} onClick={() => select(x)}>
+              {x.text}
+            </button>
+          ))}
+        <p>
+          Keep sensitive details out of the brief. Review the client preview
+          before sharing.
+        </p>
+      </details>
+    </>
   );
 }
 function App() {
-  const [source, type] = useState(""),
-    [draft, set] = useState<Draft>(),
-    [previous, undo] = useState<Draft>();
-  const [tab, switchTab] = useState("Review"),
-    [left, show] = useState(true),
-    [note, msg] = useState(""),
-    [focus, highlight] = useState<Row>();
-  const [deferred, stash] = useState<Record<string, string>>({});
-  const [target, select] = useState(""),
-    [reply, answer] = useState(""),
-    [preview, propose] = useState(false);
-  const [consent, agree] = useState(false),
+  const [revision, revise] = useState("");
+  const [d, set] = useState<Draft>(),
+    [source, type] = useState(""),
+    [dirty, flag] = useState(false),
+    [history, hist] = useState<Draft[]>([]),
+    [tab, view] = useState("Brief"),
+    [id, focus] = useState(""),
+    [msg, say] = useState(""),
+    [reply, change] = useState(""),
+    [mode, choose] = useState<Kind | "Remove">("Agreed work"),
+    [editor, edit] = useState<Row>(),
+    [manual, copyText] = useState(""),
+    [mobile, show] = useState(false),
     [busy, wait] = useState(false),
-    [copyText, inspect] = useState(""),
-    [all, more] = useState(false);
-  const request = useRef<AbortController | null>(null),
-    paper = useRef<HTMLDivElement>(null);
-  const rows = draft?.rows ?? [],
-    qs = questions(rows),
-    tasks = checks(rows);
-  const current = rows.find((r) => r.id === target);
-  function cancel() {
-    request.current?.abort();
-    request.current = null;
-    wait(false);
-  }
-  function closeReply() {
-    select("");
-    answer("");
-    propose(false);
-  }
-  function load(d?: Draft) {
-    cancel();
-    stash({});
-    closeReply();
-    highlight(undefined);
-    undo(undefined);
-    set(d);
-    type(d?.source ?? "");
-    show(!d);
-    switchTab("Review");
-    msg("");
-    inspect("");
-    agree(false);
-    more(false);
-  }
-  function change(next: Draft) {
-    undo(draft);
-    set(next);
-    inspect("");
-    msg("");
-    propose(false);
-  }
-  function patch(r: Row, p: Partial<Row>) {
-    const updated = rows.map((x) => {
-      if (x.id === r.id) return { ...x, ...p };
-      if (x.id === "check-" + r.id && p.removed !== undefined)
-        return { ...x, removed: p.removed };
-      return x;
-    });
-    change({ ...draft!, rows: updated });
-  }
+    [consent, agree] = useState(false),
+    [hours, cost] = useState(["", "", ""]),
+    [outgoing, redact] = useState(""),
+    [example, exampleSet] = useState(false);
+  const task = useRef<AbortController | null>(null);
+  const rows = d?.rows.filter((x) => !x.removed) || [],
+    pending = questions(rows),
+    active = rows.find((x) => x.id === id) || pending[0] || rows[0];
+  const picked = pending.filter((x) => x.selected),
+    proof = d ? format(d) : "",
+    qs = d ? format(d, "Questions") : "";
   useEffect(() => {
-    if (!note || busy) return;
-    const timer = setTimeout(() => msg(""), 6500);
-    return () => clearTimeout(timer);
-  }, [note, busy]);
-  function start(manual = false) {
-    try {
-      const d = analyze(source);
-      load(manual ? { ...d, rows: [], partial: false } : d);
-    } catch (e) {
-      msg((e as Error).message);
+    function warn(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = true;
     }
-  }
-  function locate(r: Row) {
-    highlight(r);
-    show(true);
-    requestAnimationFrame(() =>
-      paper.current?.querySelector("mark")?.scrollIntoView({ block: "center" }),
-    );
-  }
-  function addByText() {
-    const q = prompt("Paste an exact, unique phrase from the request.");
-    if (!q?.trim()) return;
-    const start = source.indexOf(q);
-    if (start < 0 || source.indexOf(q, start + 1) >= 0 || q.length > 512)
-      return msg("Use one unique exact phrase of at most 512 characters.");
-    if (rows.length >= 100) return msg("Draft limit reached.");
-    const item = row(
-      "Unclear",
-      q,
-      q,
-      start,
-      "What does “" + q + "” mean for delivery?",
-    );
-    change({ ...draft!, rows: [...rows, { ...item, manual: true }] });
+    if (dirty || reply || revision || editor)
+      window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, reply, revision, editor]);
+  function reset() {
+    task.current?.abort();
+    task.current = null;
+    wait(false);
+    agree(false);
+    edit(undefined);
+    copyText("");
+    say("");
     show(false);
-    switchTab("Review");
   }
-  function add(kind: Kind) {
-    if (rows.length >= 100) return msg("This draft has reached 100 items.");
-    const sel = window.getSelection();
-    const quote = sel?.toString() ?? "";
-    let start = -1;
-    if (kind !== "Missing") {
-      if (
-        !sel?.rangeCount ||
-        !quote.trim() ||
-        !paper.current?.contains(sel.anchorNode) ||
-        !paper.current?.contains(sel.focusNode)
-      )
-        return msg("Select wording in the original request first.");
-      const range = sel.getRangeAt(0).cloneRange();
-      range.selectNodeContents(paper.current);
-      range.setEnd(
-        sel.getRangeAt(0).startContainer,
-        sel.getRangeAt(0).startOffset,
-      );
-      start = range.toString().length;
-      if (quote.length > 512) return msg("Select up to 512 characters.");
-      if (source.slice(start, start + quote.length) !== quote)
-        return msg("Reselect a single phrase.");
-    }
-    const item = row(
-      kind,
-      kind === "Missing" ? "New decision" : quote,
-      kind === "Missing" ? "" : quote,
-      start,
-      kind === "Missing"
-        ? "What should we agree on?"
-        : kind === "Unclear"
-          ? "What does “" + quote + "” mean for delivery?"
-          : "",
-    );
-    change({ ...draft!, rows: [...rows, { ...item, manual: true }] });
-    show(false);
-    switchTab("Review");
+  function go(t: string) {
+    reset();
+    view(t);
+    window.scrollTo(0, 0);
   }
-  async function ai() {
-    if (!consent || request.current) return;
-    const ctrl = new AbortController();
-    request.current = ctrl;
-    wait(true);
-    msg("Checking the original wording…");
-    const timer = setTimeout(() => ctrl.abort(), 15000);
-    try {
-      const result = await review(source, ctrl.signal);
-      if (request.current !== ctrl || ctrl.signal.aborted) return;
-      set((old) => {
-        if (!old) return old;
-        const extra: Row[] = result.rows.filter(
-          (a: Row) =>
-            !old.rows.some(
-              (r) => r.quote === a.quote && r.question === a.question,
-            ),
-        );
-        return {
-          ...old,
-          partial:
-            old.partial ||
-            result.partial ||
-            old.rows.length + extra.length > 100,
-          rows: [...old.rows, ...extra].slice(0, 100),
-        };
-      });
-      inspect("");
-      undo(undefined);
-      msg("Second review complete. Check any AI questions under Unclear.");
-    } catch {
-      if (request.current === ctrl)
-        msg(
-          "Online review unavailable. Your local brief and edits are intact.",
-        );
-    } finally {
-      clearTimeout(timer);
-      if (request.current === ctrl) {
-        wait(false);
-        request.current = null;
-        agree(false);
-      }
-    }
-  }
-  useEffect(() => () => request.current?.abort(), []);
-  async function copy(value: string) {
-    inspect(value);
-    try {
-      await navigator.clipboard.writeText(value);
-      msg("Copied to clipboard.");
-      inspect("");
-    } catch {
-      msg("Select and copy the text below.");
-      requestAnimationFrame(() =>
-        document.querySelector<HTMLTextAreaElement>("#copy")?.select(),
+  function select(r: Row) {
+    if (id !== r.id && !(reply && r.id === issue?.id)) {
+      if (reply && !confirm("Discard this unapplied answer?")) return false;
+      change("");
+      cost(["", "", ""]);
+      focus(r.id);
+      choose(
+        ["budget", "deadline", "date", "style", "content"].includes(r.key)
+          ? "Constraints"
+          : "Agreed work",
       );
     }
+    return true;
   }
-  function ask(r: Row) {
-    select(r.id);
-    answer(deferred[r.id] || "");
-    propose(false);
+  function load(next?: Draft, isExample = false) {
+    revise("");
+    go("Brief");
+    set(next);
+    type(next?.source || "");
+    hist([]);
+    flag(!!next && !isExample);
+    change("");
+    focus("");
+    cost(["", "", ""]);
+    exampleSet(isExample);
+    redact("");
   }
-  function reopen(r: Row) {
-    change({
-      ...draft!,
-      rows: rows.map((x) =>
-        x.id === r.id
-          ? { ...x, reply: undefined }
-          : x.id === "check-" + r.id
-            ? { ...x, removed: true, done: false }
-            : x,
-      ),
-    });
+  function leave() {
+    return (
+      !(dirty || reply || revision) ||
+      confirm("Clear unsaved changes and start again?")
+    );
   }
-  function apply() {
-    if (!current || !preview) return;
-    const linked = rows.find((x) => x.id === "check-" + current.id);
+  function apply(next: Draft) {
     if (
-      linked?.manual &&
-      !confirm(
-        "Replace the manually edited confirmation check with this approved answer?",
-      )
-    )
-      return;
-    const updated = rows.map((r) => {
-      if (r.id === current.id) return { ...r, reply };
-      if (r.id === "check-" + current.id)
-        return {
-          ...r,
-          text: "Confirmation: " + reply,
-          manual: false,
-          check: "Verify the approved reply: " + reply,
-          reply,
-          done: false,
-          removed: false,
-        };
-      return r;
-    });
-    if (
-      current.key === "channel" &&
-      !updated.some((r) => r.id === "check-" + current.id)
+      next.rows.length > 500 ||
+      new Blob([JSON.stringify(next)]).size > 2900000
     ) {
-      if (updated.length >= 100) return msg("Draft limit reached.");
-      updated.push({
-        ...row("Agreed work", "Confirmation: " + reply),
-        id: "check-" + current.id,
-        reply,
-        reason: "Approved reply",
-        check: "Verify the approved reply: " + reply,
-      });
+      alert("Split this project into smaller briefs before adding items.");
+      return;
     }
-    stash({ ...deferred, [current.id]: "" });
-    change({ ...draft!, rows: updated });
-    closeReply();
-    msg("Reply recorded. Check the linked decision before sharing.");
+    reset();
+    if (reply) {
+      change("");
+      say("Draft changed. Recheck the decision before applying a reply.");
+    }
+    if (d) hist([...history.slice(-19), d]);
+    set(next);
+    flag(true);
   }
+  function patch(x: Row) {
+    if (d)
+      apply({
+        ...d,
+        rows: d.rows.map((y) =>
+          x.id === y.id
+            ? x
+            : x.removed && y.related?.includes(x.id)
+              ? { ...y, removed: true }
+              : y,
+        ),
+      });
+  }
+  function start(value: string, demo = false) {
+    try {
+      const a = analyze(value);
+      if (demo && value === sample) a.title = "Olive & Co.";
+      load(a, demo);
+    } catch (e) {
+      say((e as Error).message);
+    }
+  }
+  async function copy(s: string) {
+    try {
+      await navigator.clipboard.writeText(s);
+      say("Copied to clipboard.");
+    } catch {
+      copyText(s);
+      say("Select the text below and copy it manually.");
+    }
+  }
+  function openLab(x: Row) {
+    if (select(x)) go("ScopeLab");
+  }
+  function aiOpen() {
+    if (!d) return;
+    go("Online review");
+    redact(
+      d.source
+        .replace(
+          /[^\n.!?]*(?:internal|confidential|private|secret|password|api key)[^\n]*/gi,
+          "[private]",
+        )
+        .replace(/[\w.+-]+@[\w.-]+|\+?[\d ()-]{8,}/g, "[redacted]"),
+    );
+  }
+  async function askAI() {
+    if (!d || !consent || busy) return;
+    const c = new AbortController();
+    task.current = c;
+    wait(true);
+    agree(false);
+    try {
+      const res = await review(
+        outgoing,
+        AbortSignal.any([c.signal, AbortSignal.timeout(18000)]),
+      );
+      if (c.signal.aborted) return;
+      const accepted: Row[] = res.rows
+        .filter(
+          (x: Row) =>
+            d.source.includes(x.quote) &&
+            d.source.indexOf(x.quote) === d.source.lastIndexOf(x.quote) &&
+            !d.rows.some((y) => x.question === y.question),
+        )
+        .map((x: Row) => ({ ...x, start: d.source.indexOf(x.quote) }));
+      if (accepted.length) {
+        apply({ ...d, rows: [...d.rows, ...accepted] });
+        go("Questions");
+      }
+      say(
+        accepted.length +
+          " new questions. Review before selecting." +
+          (res.partial ? " Some suggestions were discarded." : ""),
+      );
+    } catch {
+      if (!c.signal.aborted)
+        say("Online review unavailable. Your local brief is unchanged.");
+    } finally {
+      if (task.current === c) wait(false);
+    }
+  }
+  const desk = tab === "Brief" || tab === "ScopeLab";
+  const issue = pending.find((x) => x === active) || pending[0];
+  const preview = () => {
+    if (d && issue)
+      try {
+        return decide(d, issue, reply, mode);
+      } catch {
+        return undefined;
+      }
+  };
+  const proposal = preview();
+  const revised = (() => {
+    try {
+      if (d && revision.trim())
+        return { ...analyze(d.source + "\n" + revision), title: d.title };
+    } catch {}
+    return undefined;
+  })();
+  const summary = (x: Draft) => [
+    ...x.rows
+      .filter((r) => !r.removed && ["Constraints", "Excluded"].includes(r.kind))
+      .map((r) => r.kind + " · " + r.text),
+    ...checks(x.rows).map((r) => r.check),
+  ];
+  const diff = (a: Draft, b: Draft) =>
+    summary(a).filter((t) => !summary(b).includes(t));
+  const compare =
+    d && proposal ? (
+      <div className="diff">
+        <h3>Proposed changes</h3>
+        {diff(d, proposal).map((t, i) => (
+          <p key={i}>Remove · {t}</p>
+        ))}
+        {diff(proposal, d).map((t, i) => (
+          <p key={i}>Add · {t}</p>
+        ))}
+        <p>Resolve · {issue?.question}</p>
+      </div>
+    ) : null;
+  const bars = ["Brief", "ScopeLab", "Checklist", "Questions"];
   return (
     <>
       <header>
-        <b className="brand">
-          <i aria-hidden="true" />
-          BriefReady
-        </b>
-        <span className="sub">ScopeLab</span>
-        <div className="grow" />
-        <small className="local">Local review</small>
-        {draft && (
-          <button
-            onClick={() => {
-              if (confirm("Clear the original and unsaved work?")) load();
-            }}
-          >
-            New brief
-          </button>
-        )}
-      </header>
-      {draft && (
-        <div className="mobile">
-          <button aria-pressed={left} onClick={() => show(true)}>
-            Original
-          </button>
-          <button aria-pressed={!left} onClick={() => show(false)}>
-            Brief
-          </button>
+        <div className="brand">
+          <i>B</i> BriefReady
         </div>
-      )}
-      <main className={left ? "left" : "right"}>
-        <aside>
-          <div className="kicker">01 &nbsp; / &nbsp; SOURCE</div>
-          <h1>Client request</h1>
-          {!draft ? (
-            <>
-              <p>
-                Paste the message as it came in. Remove private details first.
-              </p>
-              <div className="input">
-                <textarea
-                  aria-label="Client request"
-                  placeholder="We need a website for our studio…"
-                  value={source}
-                  onChange={(e) => {
-                    type(e.target.value);
-                    msg("");
-                  }}
-                  onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") start();
-                  }}
-                />
-                <div className="flex">
-                  <button
-                    onClick={() => {
-                      if (
-                        !source ||
-                        confirm("Replace this text with the example?")
-                      ) {
-                        type(sample);
-                        msg("");
-                      }
-                    }}
-                  >
-                    Try an example
-                  </button>
-                  <small>
-                    {Array.from(source).length.toLocaleString("en-US")} / 10,000
-                  </small>
-                </div>
-              </div>
-              <div className="actions">
-                <button className="primary" onClick={() => start()}>
-                  Review request &nbsp; →
-                </button>
-                <button onClick={() => start(true)}>Start manually</button>
-              </div>
-              <p className="fine">
-                Local review stays in this tab. Refreshing clears unsaved work.
-              </p>
-            </>
-          ) : (
-            <>
-              <div
-                className="paper"
-                tabIndex={0}
-                aria-label="Original request"
-                ref={paper}
-              >
-                {focus ? (
-                  <>
-                    {source.slice(0, focus.start)}
-                    <mark>{focus.quote}</mark>
-                    {source.slice(focus.start + focus.quote.length)}
-                  </>
-                ) : (
-                  source
-                )}
-              </div>
-              {focus && (
-                <button
-                  onClick={() => {
-                    highlight(undefined);
-                    show(false);
-                  }}
-                >
-                  ← Return to brief
-                </button>
-              )}
-              <p className="fine">
-                Select wording above or enter an exact quote.
-              </p>
+        {d && (
+          <nav>
+            {bars.map((t) => (
               <button
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => add("Agreed work")}
+                key={t}
+                aria-pressed={tab === t}
+                onClick={() =>
+                  t === "ScopeLab" && issue ? openLab(issue) : go(t)
+                }
               >
-                + Work
+                {t}
               </button>
-              <button
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => add("Unclear")}
-              >
-                + Unclear
-              </button>
-              <button onClick={() => add("Missing")}>+ Missing</button>
-              <button onClick={addByText}>Enter quote</button>
-              <details>
-                <summary>Optional AI review</summary>
-                {!CONFIG.api ? (
-                  <p>Online review is off. Local tools are ready.</p>
-                ) : (
-                  <>
-                    <p>
-                      Only use synthetic or public text. Google may store,
-                      review and use free-tier inputs to improve its products.
-                      Never send personal, confidential or sensitive
-                      information.
-                    </p>
-                    <label>
-                      <input
-                        disabled={busy}
-                        type="checkbox"
-                        checked={consent}
-                        onChange={(e) => agree(e.target.checked)}
-                      />{" "}
-                      Send this original request to the review server and Google
-                      Gemini for extra questions.
-                    </label>
-                    {busy ? (
-                      <button
-                        onClick={() => {
-                          cancel();
-                          msg(
-                            "Stopped waiting. The request may already have been sent.",
-                          );
-                        }}
-                      >
-                        Cancel
-                      </button>
-                    ) : (
-                      <button disabled={!consent} onClick={ai}>
-                        Get second review
-                      </button>
-                    )}
-                  </>
-                )}
-              </details>
-              <p className="fine">
-                Refresh clears unsaved edits. It cannot retract sent text.
-              </p>
-            </>
+            ))}
+          </nav>
+        )}
+        <div className="actions">
+          <span className="local">
+            <LockKeyhole /> On this device
+          </span>
+          {d && (
+            <button className="outline" onClick={() => go("Client preview")}>
+              Client preview <ArrowUpRight />
+            </button>
           )}
-          <Vault draft={draft} load={load} />
-        </aside>
-        <article>
-          <div className="flex">
-            <div className="kicker">02 &nbsp; / &nbsp; DRAFT</div>
-            {draft && (
-              <button
-                disabled={!previous}
-                onClick={() => {
-                  if (previous) {
-                    set(previous);
-                    undo(undefined);
-                    closeReply();
-                    inspect("");
-                    msg("Last change undone.");
-                  }
-                }}
-              >
-                Undo
-              </button>
-            )}
-          </div>
-          {!draft ? (
-            <div className="empty">
-              <svg
-                width="168"
-                height="142"
-                viewBox="0 0 168 142"
-                aria-hidden="true"
-              >
-                <g stroke="#294b42" strokeWidth="1.5" fill="#e2ebe2">
-                  <path d="M23 19l89 9-11 102-89-9z" />
-                  <path fill="#fffcf5" d="M44 8h84v111H44z" />
-                  <path d="M58 27h33m-33 9h55m-55 9h47m-47 28h43m-43 10h56m-56 10h34" />
-                  <path stroke="#c28442" strokeWidth="10" d="M57 57h48" />
-                  <path fill="#174f44" d="M146 40l10 4-24 62-10 9v-14z" />
-                </g>
-              </svg>
-              <h2>From message to brief</h2>
+        </div>
+      </header>
+      <main>
+        <div role="status">{msg}</div>
+        {manual && (
+          <textarea
+            readOnly
+            aria-label="Copy manually"
+            value={manual}
+            onFocus={(e) => e.target.select()}
+            autoFocus
+          />
+        )}
+        {!d ? (
+          <div className="start">
+            <section>
+              <small>01 / New project</small>
+              <h1>Client request</h1>
               <p>
-                See what’s agreed, trace it to the original words and decide
-                what to ask next.
+                Paste the message as you received it. Keep the original wording.
               </p>
-              <div className="legend">
-                <span>Agreed work</span>
-                <span>Unclear</span>
-                <span>Missing</span>
-              </div>
-            </div>
-          ) : (
-            <>
-              <input
-                className="title"
-                aria-label="Project title"
-                value={draft.title}
-                onChange={(e) => change({ ...draft, title: e.target.value })}
+              <textarea
+                aria-label="Client request"
+                placeholder="We need a booking page for our studio…"
+                value={source}
+                onChange={(e) => {
+                  type(e.target.value);
+                  flag(!!e.target.value);
+                  say("");
+                }}
               />
-              <nav>
-                {["Review", "Checks", "Questions", "Export"].map((t) => (
-                  <button
-                    key={t}
-                    aria-pressed={tab === t}
-                    onClick={() => {
-                      switchTab(t);
-                      inspect("");
-                    }}
-                  >
+              <div className="line">
+                <span>{Array.from(source).length} / 10,000</span>
+                <button className="primary" onClick={() => start(source)}>
+                  Create brief <ArrowRight />
+                </button>
+              </div>
+              <p className="caption">
+                English rules run locally. Online questions are optional and
+                require consent. Nothing is saved automatically.
+              </p>
+            </section>
+            <aside>
+              <small>02 / Preview</small>
+              <h2>Project brief</h2>
+              <div className="paper">
+                {[
+                  "Confirmed work",
+                  "Decisions to review",
+                  "Delivery checklist",
+                ].map((t, i) => (
+                  <div className="ghost" key={t}>
+                    <span>0{i + 1}</span>
                     {t}
+                  </div>
+                ))}
+              </div>
+              <button
+                className="link"
+                onClick={() => leave() && start(sample, true)}
+              >
+                Try Olive & Co. <ArrowUpRight />
+              </button>
+              <details>
+                <summary>Other examples</summary>
+                {examples.map(([label, v]) => (
+                  <button key={label} onClick={() => leave() && start(v, true)}>
+                    {label}
                   </button>
                 ))}
-              </nav>
-              {draft.partial && (
-                <p className="warn">
-                  Partial review. Verify long passages and add missed decisions
-                  manually.
-                </p>
-              )}
-              {tab === "Review" && (
-                <>
-                  <p className="fine">
-                    Check each suggestion. Edit wording or select a quote to
-                    trace it.
-                  </p>
-                  <div className="jump">
-                    {groups.map(
-                      (g) =>
-                        rows.some((r) => r.kind === g && !r.removed) && (
-                          <a key={g} href={"#group" + groups.indexOf(g)}>
-                            {g}
-                          </a>
-                        ),
-                    )}
-                  </div>
-                  {groups.map((g) => {
-                    const items = rows.filter(
-                      (r) => r.kind === g && !r.removed,
+              </details>
+              <label className="file">
+                <FileText /> Reopen private project
+                <input
+                  type="file"
+                  accept=".json"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file && leave())
+                      try {
+                        if (file.size > 3000000) throw Error();
+                        load(restore(await file.text()));
+                        flag(false);
+                      } catch {
+                        say("Choose a valid BriefReady project under 3 MB.");
+                      }
+                  }}
+                />
+              </label>
+            </aside>
+          </div>
+        ) : (
+          <>
+            <div className="line title">
+              <h1>{d.title}</h1>
+              <button
+                aria-label="Rename project"
+                onClick={() => {
+                  const name = prompt("Project title", d.title)?.trim();
+                  if (name) apply({ ...d, title: name.slice(0, 150) });
+                }}
+              >
+                <PenLine />
+              </button>
+              <small>{example ? "Example · " : ""}Draft</small>
+              <div className="actions">
+                <button
+                  disabled={!history.length}
+                  onClick={() => {
+                    if (
+                      reply &&
+                      !confirm("Undo and discard the unapplied reply?")
+                    )
+                      return;
+                    reset();
+                    set(history.at(-1));
+                    flag(true);
+                    hist(history.slice(0, -1));
+                    focus("");
+                    change("");
+                    say("Last change undone.");
+                  }}
+                >
+                  <Undo2 /> Undo
+                </button>
+                <button
+                  onClick={() => {
+                    save("BriefReady-private.json", JSON.stringify(d));
+                    flag(false);
+                    say(
+                      "Private file includes the original and internal context. Unapplied replies and estimates are omitted.",
                     );
-                    if (!items.length) return null;
-                    return (
-                      <section key={g} id={"group" + groups.indexOf(g)}>
-                        <h3>
-                          {g} <small>{items.length}</small>
-                        </h3>
-                        {items.map((r) => (
-                          <div className="item" key={r.id}>
-                            <Field
-                              label={g + " wording"}
-                              value={r.text}
-                              onChange={(text) =>
-                                patch(r, {
-                                  text,
-                                  manual: true,
-                                  done: false,
-                                  check:
-                                    r.kind === "Agreed work" && !r.custom
-                                      ? acceptance(text)
-                                      : r.check,
-                                })
+                  }}
+                >
+                  <Download /> Save privately
+                </button>
+                <button onClick={() => leave() && load()}>
+                  <Plus /> New brief
+                </button>
+              </div>
+            </div>
+            {desk && (
+              <div className="switch">
+                <button aria-pressed={mobile} onClick={() => show(true)}>
+                  Request
+                </button>
+                <button aria-pressed={!mobile} onClick={() => show(false)}>
+                  {tab}
+                </button>
+              </div>
+            )}
+            {desk && (
+              <div className={"spread " + (mobile ? "left" : "right")}>
+                <section>
+                  <h2>Client request</h2>
+                  <Source
+                    d={d}
+                    r={tab === "ScopeLab" ? issue : active}
+                    select={(r) => {
+                      select(r);
+                      edit({ ...r });
+                    }}
+                  />
+                  {CONFIG.api && (
+                    <button className="link" onClick={aiOpen}>
+                      Optional Gemini questions
+                    </button>
+                  )}
+                  <p className="caption">
+                    Local English rules · Check every decision before sharing.
+                  </p>
+                </section>
+                <section className="sheet" key={tab}>
+                  {tab === "Brief" ? (
+                    <>
+                      <div className="line">
+                        <h2>Project brief</h2>
+                        <button
+                          aria-label="Add work"
+                          onClick={() => edit(row("Agreed work", ""))}
+                        >
+                          <Plus /> Add
+                        </button>
+                      </div>
+                      {d.partial && (
+                        <p className="warn">
+                          Partial review · check the highlighted warnings in
+                          Request.
+                        </p>
+                      )}
+                      <div className="paper">
+                        {rows
+                          .filter((r) =>
+                            ["Agreed work", "Constraints", "Excluded"].includes(
+                              r.kind,
+                            ),
+                          )
+                          .map((r) => (
+                            <div
+                              key={r.id}
+                              className={
+                                "fact" + (id === r.id ? " highlighted" : "")
                               }
-                            />
-                            {r.quote && (
+                            >
                               <button
-                                className="quote"
-                                onClick={() => locate(r)}
+                                onClick={() => {
+                                  if (select(r)) {
+                                    show(true);
+                                    if (innerWidth <= 760)
+                                      window.scrollTo(0, 0);
+                                  }
+                                }}
                               >
-                                “{r.quote}” ↗
+                                <span className="tick">
+                                  <Check />
+                                </span>
+                                <span>
+                                  <small>{r.kind}</small>
+                                  {r.text}
+                                </span>
                               </button>
-                            )}
-                            <small>
-                              {r.ai ? "AI · " : ""}
-                              {r.manual ? "Edited · " : ""}
-                              {r.reason}
-                            </small>
-                            {r.reply && (
+                              <button
+                                aria-label={"Edit " + r.text}
+                                onClick={() => {
+                                  if (select(r)) edit({ ...r });
+                                }}
+                              >
+                                <PenLine />
+                              </button>
+                            </div>
+                          ))}
+                        {!checks(rows).length && (
+                          <p>
+                            No deliverable confirmed yet. Review the request or
+                            add work.
+                          </p>
+                        )}
+                      </div>
+                      {pending.length ? (
+                        <div className="decision">
+                          <small>
+                            {pending.length} decision
+                            {pending.length !== 1 ? "s" : ""} to review
+                          </small>
+                          <h3>{issue.question}</h3>
+                          <p>{issue.reason}</p>
+                          <button
+                            className="primary"
+                            onClick={() => {
+                              if (select(issue)) {
+                                go("ScopeLab");
+                                say(
+                                  "Copy this question into your client conversation.",
+                                );
+                                copyText(
+                                  issue.question.replace(
+                                    /[\w.+-]+@[\w.-]+/g,
+                                    "[contact withheld]",
+                                  ),
+                                );
+                              }
+                            }}
+                          >
+                            Prepare question <ArrowRight />
+                          </button>
+                          <button onClick={() => openLab(issue)}>
+                            Review options
+                          </button>
+                        </div>
+                      ) : (
+                        <p>
+                          Check your scope and exclusions in Client preview.
+                        </p>
+                      )}
+                      {pending
+                        .filter((x) => x !== issue)
+                        .map((x) => (
+                          <button
+                            className="row"
+                            key={x.id}
+                            onClick={() => openLab(x)}
+                          >
+                            {x.question}
+                            <ChevronRight />
+                          </button>
+                        ))}
+                    </>
+                  ) : (
+                    <>
+                      <h2>ScopeLab</h2>
+                      <details open={!issue}>
+                        <summary>Compare a new request</summary>
+                        <p>
+                          Compare the original plus a follow-up with the current
+                          draft. This is a fresh analysis. Manual edits,
+                          decisions and completed checks must be reviewed again.
+                        </p>
+                        <label>
+                          Follow-up message
+                          <textarea
+                            value={revision}
+                            onChange={(e) => revise(e.target.value)}
+                          />
+                        </label>
+                        {revision.trim() && !revised && (
+                          <p>
+                            Keep the combined request within 10,000 characters.
+                          </p>
+                        )}
+                        {revised && (
+                          <div className="diff">
+                            <h3>What would change</h3>
+                            {diff(d, revised).map((t, i) => (
+                              <p key={i}>Remove or reconsider · {t}</p>
+                            ))}
+                            {diff(revised, d).map((t, i) => (
+                              <p key={i}>Proposed · {t}</p>
+                            ))}
+                            <p>
+                              {questions(revised.rows).length} open decisions.
+                              Reconfirm price and schedule.
+                            </p>
+                            <button
+                              onClick={() => {
+                                if (
+                                  confirm(
+                                    "Rebuild from the combined messages? Existing edits and decisions will reset. You can undo this change.",
+                                  )
+                                ) {
+                                  apply(revised);
+                                  focus("");
+                                  revise("");
+                                  go("Brief");
+                                }
+                              }}
+                            >
+                              Rebuild draft
+                            </button>
+                          </div>
+                        )}
+                      </details>
+                      {issue ? (
+                        <>
+                          <label>
+                            Decision
+                            <select
+                              value={issue.id}
+                              onChange={(e) =>
+                                openLab(
+                                  pending.find((x) => x.id === e.target.value)!,
+                                )
+                              }
+                            >
+                              {pending.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {r.question}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <h3>{issue.question}</h3>
+                          {affected(d, issue).map((x) => (
+                            <p key={x.id} className="note">
+                              {x.text}
+                            </p>
+                          ))}
+                          {Object.hasOwn(scenarios, issue.key) &&
+                            scenarios[issue.key].map(([name, desc, task]) => (
+                              <details key={name}>
+                                <summary>{name}</summary>
+                                <p>{desc}</p>
+                                <p>{task}</p>
+                              </details>
+                            ))}
+                          <details>
+                            <summary>Compare effort and cost privately</summary>
+                            {[
+                              "Current hours",
+                              "Proposed hours",
+                              "Hourly rate",
+                            ].map((t, i) => (
+                              <label key={t}>
+                                {t}
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={hours[i]}
+                                  onChange={(e) =>
+                                    cost(
+                                      hours.map((x, j) =>
+                                        j === i ? e.target.value : x,
+                                      ),
+                                    )
+                                  }
+                                />
+                              </label>
+                            ))}
+                            {hours.every((v) => v && Number(v) >= 0) && (
                               <p>
-                                Reply · {r.reply}{" "}
-                                {r.question && (
-                                  <button onClick={() => reopen(r)}>
-                                    Reopen
-                                  </button>
+                                Cost difference ·{" "}
+                                {((+hours[1] - +hours[0]) * +hours[2]).toFixed(
+                                  2,
                                 )}
                               </p>
                             )}
-                            {r.key === "channel" && !r.reply && (
-                              <details open>
-                                <summary>
-                                  ScopeLab · Compare possibilities
-                                </summary>
-                                <p>
-                                  <b>On the page</b> — Visitors see a success
-                                  message. Test that it appears only after
-                                  submission succeeds.
-                                </p>
-                                <p>
-                                  <b>By email</b> — Visitors get a receipt.
-                                  Collect an address and test delivery and
-                                  failure handling.
-                                </p>
-                                <p>Neither option is agreed yet.</p>
-                                <button onClick={() => copy(r.question)}>
-                                  Copy question
-                                </button>
-                              </details>
-                            )}
-                            <div className="controls">
-                              <select
-                                aria-label="Classification"
-                                value={r.kind}
-                                onChange={(e) => {
-                                  const kind = e.target.value as Kind;
-                                  patch(r, {
-                                    kind,
-                                    manual: true,
-                                    done: false,
-                                    reason: "Manually classified.",
-                                    question:
-                                      kind === "Agreed work" ||
-                                      kind === "Excluded"
-                                        ? ""
-                                        : r.question ||
-                                          "What needs to be decided?",
-                                    check: acceptance(r.text),
-                                  });
-                                }}
-                              >
-                                {groups
-                                  .filter(
-                                    (k) =>
-                                      k !== "Agreed work" || r.quote || r.reply,
-                                  )
-                                  .map((k) => (
-                                    <option key={k}>{k}</option>
-                                  ))}
-                              </select>
-                              {r.question && (
-                                <button onClick={() => ask(r)}>
-                                  {r.reply
-                                    ? "Revise reply"
-                                    : deferred[r.id]
-                                      ? "Resume reply"
-                                      : "Add reply"}
-                                </button>
-                              )}
-                              <button
-                                onClick={() => patch(r, { removed: true })}
-                              >
-                                Remove
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </section>
-                    );
-                  })}
-                  {rows
-                    .filter((r) => r.removed)
-                    .map((r) => (
-                      <button
-                        key={r.id}
-                        onClick={() => patch(r, { removed: false })}
-                      >
-                        Restore {r.text}
-                      </button>
-                    ))}
-                  <button onClick={() => add("Missing")}>
-                    + Missing decision
-                  </button>
-                </>
-              )}
-              {tab === "Checks" && (
-                <>
-                  <h3>Delivery checks</h3>
-                  {!tasks.length && (
-                    <p>Confirm work in Review before adding delivery checks.</p>
+                          </details>
+                          <button
+                            onClick={() =>
+                              copy(
+                                issue.question.replace(
+                                  /[\w.+-]+@[\w.-]+/g,
+                                  "[contact withheld]",
+                                ),
+                              )
+                            }
+                          >
+                            Copy question
+                          </button>
+                          <label>
+                            Decision recorded by reviewer
+                            <textarea
+                              placeholder="Enter the agreed wording…"
+                              maxLength={1500}
+                              value={reply}
+                              onChange={(e) => {
+                                focus(issue.id);
+                                change(e.target.value);
+                              }}
+                            />
+                          </label>
+                          <label>
+                            Outcome
+                            <select
+                              value={mode}
+                              onChange={(e) => choose(e.target.value as Kind)}
+                            >
+                              {[
+                                "Agreed work",
+                                "Constraints",
+                                "Excluded",
+                                "Remove",
+                              ].map((k) => (
+                                <option key={k}>{k}</option>
+                              ))}
+                            </select>
+                          </label>
+                          {compare}
+                          {reply && !proposal && (
+                            <p className="warn">
+                              Defer uncertainty. For a negative answer choose
+                              Excluded or Remove.
+                            </p>
+                          )}
+                          <button
+                            className="primary"
+                            disabled={!proposal}
+                            onClick={() => {
+                              if (proposal) {
+                                apply(proposal);
+                                change("");
+                                focus("");
+                                cost(["", "", ""]);
+                                go("Brief");
+                                say(
+                                  "Decision recorded. Review updated checks or undo.",
+                                );
+                              }
+                            }}
+                          >
+                            Apply decision
+                          </button>
+                          <button
+                            onClick={() => {
+                              go("Brief");
+                              say(
+                                "Decision remains open. Return to ScopeLab to continue.",
+                              );
+                            }}
+                          >
+                            Defer
+                          </button>
+                        </>
+                      ) : (
+                        <p>
+                          No open questions. Return to Brief to edit the scope.
+                        </p>
+                      )}
+                    </>
                   )}
-                  {tasks.map((r) => (
-                    <div key={r.id} className="task">
+                </section>
+              </div>
+            )}
+            {!desk && (
+              <section className="single">
+                <h2>{tab}</h2>
+                {tab === "Questions" && (
+                  <>
+                    <p>
+                      {pending.length} shown · {picked.length} selected
+                    </p>
+                    {pending.map((x) => (
+                      <div className="fact" key={x.id}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={x.selected}
+                            onChange={() =>
+                              patch({ ...x, selected: !x.selected })
+                            }
+                          />
+                          {x.ai ? "AI suggestion · " : ""}
+                          {x.question}
+                        </label>
+                        <button onClick={() => openLab(x)}>Resolve</button>
+                        <button onClick={() => edit({ ...x })}>Edit</button>
+                      </div>
+                    ))}
+                    <h3>Preview selected</h3>
+                    <pre>{qs}</pre>
+                    <button className="primary" onClick={() => copy(qs)}>
+                      Copy questions
+                    </button>
+                    <button onClick={() => save("Client-message.txt", qs)}>
+                      Download message
+                    </button>
+                  </>
+                )}
+                {tab === "Checklist" && (
+                  <>
+                    {!checks(rows).length && <p>No work confirmed yet.</p>}
+                    {checks(rows).map((r) => (
+                      <div className="fact" key={r.id}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={r.done}
+                            onChange={() => patch({ ...r, done: !r.done })}
+                          />
+                          {r.check}
+                        </label>
+                        <button onClick={() => edit({ ...r })}>Edit</button>
+                      </div>
+                    ))}
+                    <button onClick={() => copy(format(d, "Checks"))}>
+                      Copy checks
+                    </button>
+                  </>
+                )}
+                {tab === "Client preview" && (
+                  <>
+                    <p>
+                      Only the text below is included. Check it for private
+                      details before sharing.
+                    </p>
+                    <pre>{proof}</pre>
+                    <button className="primary" onClick={() => copy(proof)}>
+                      Copy brief
+                    </button>
+                    <button onClick={() => save("Project-brief.txt", proof)}>
+                      Download text
+                    </button>
+                    <button onClick={() => window.print()}>Print / PDF</button>
+                  </>
+                )}
+                {tab === "Online review" && (
+                  <>
+                    <p>
+                      Gemini can suggest questions only. Your edited text goes
+                      to our API and Google. Free-tier data may be reviewed or
+                      used to improve products. Use public or synthetic examples
+                      only. Check the automatic redactions.
+                    </p>
+                    <label>
+                      Outgoing text
+                      <textarea
+                        disabled={busy}
+                        value={outgoing}
+                        onChange={(e) => {
+                          redact(e.target.value);
+                          agree(false);
+                        }}
+                      />
+                    </label>
+                    <label>
                       <input
                         type="checkbox"
-                        aria-label="Complete check"
-                        checked={r.done}
-                        onChange={() => patch(r, { done: !r.done })}
+                        checked={consent}
+                        onChange={(e) => agree(e.target.checked)}
                       />
-                      <Field
-                        label="Acceptance check"
-                        value={r.check}
-                        onChange={(check) =>
-                          patch(r, {
-                            check,
-                            done: false,
-                            manual: true,
-                            custom: true,
-                          })
+                      I consent to sending this text once.
+                    </label>
+                    <button
+                      disabled={!consent || busy || !outgoing.trim()}
+                      onClick={askAI}
+                    >
+                      {busy ? "Reviewing…" : "Send for questions"}
+                    </button>
+                  </>
+                )}
+                <button className="link" onClick={() => go("Brief")}>
+                  Back to editing
+                </button>
+              </section>
+            )}
+            {editor && (
+              <dialog
+                ref={(el) => {
+                  if (el && !el.open) el.showModal();
+                }}
+                onCancel={() => edit(undefined)}
+              >
+                <h2>Edit item</h2>
+                <p>{editor.quote || "Manually added · no source quote"}</p>
+                <label>
+                  Brief wording
+                  <textarea
+                    maxLength={10000}
+                    value={editor.text}
+                    onChange={(e) =>
+                      edit({
+                        ...editor,
+                        text: e.target.value,
+                        check: acceptance(e.target.value),
+                        done: false,
+                      })
+                    }
+                  />
+                </label>
+                {editor.question ? (
+                  <label>
+                    Client question
+                    <textarea
+                      maxLength={10000}
+                      value={editor.question}
+                      onChange={(e) =>
+                        edit({ ...editor, question: e.target.value || " " })
+                      }
+                    />
+                  </label>
+                ) : (
+                  <>
+                    <label>
+                      Section
+                      <select
+                        value={editor.kind}
+                        onChange={(e) =>
+                          edit({ ...editor, kind: e.target.value as Kind })
                         }
-                      />
-                    </div>
-                  ))}
-                </>
-              )}
-              {tab === "Questions" && (
-                <>
-                  <h3>Ask the client</h3>
-                  <p>Only selected questions appear in the export.</p>
-                  {(all ? qs : qs.slice(0, 3)).map((r) => (
-                    <div key={r.id} className="item">
-                      <div className="task">
-                        <input
-                          type="checkbox"
-                          aria-label="Include question"
-                          checked={r.selected}
-                          onChange={() => patch(r, { selected: !r.selected })}
-                        />
-                        <Field
-                          label="Question"
-                          value={r.question}
-                          onChange={(question) =>
-                            patch(r, { question, manual: true })
+                      >
+                        {[
+                          "Agreed work",
+                          "Constraints",
+                          "Excluded",
+                          "Context",
+                        ].map((k) => (
+                          <option key={k}>{k}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {editor.kind === "Agreed work" && (
+                      <label>
+                        Delivery check
+                        <textarea
+                          maxLength={12000}
+                          value={editor.check}
+                          onChange={(e) =>
+                            edit({
+                              ...editor,
+                              check: e.target.value,
+                              done: false,
+                            })
                           }
                         />
-                      </div>
-                      <button onClick={() => ask(r)}>Add reply</button>
-                    </div>
-                  ))}
-                  {!qs.length && (
-                    <p>
-                      No open questions. Add a missing decision in Review if
-                      needed.
-                    </p>
-                  )}
-                  {qs.length > 3 && (
-                    <button onClick={() => more(!all)}>
-                      {all ? "Show fewer" : "Show all " + qs.length}
+                      </label>
+                    )}
+                  </>
+                )}
+                <button
+                  className="primary"
+                  disabled={
+                    !editor.text.trim() ||
+                    (!!editor.question && !editor.question.trim()) ||
+                    !editor.check.trim()
+                  }
+                  onClick={() => {
+                    const original = rows.find((r) => r.id === editor.id);
+                    if (editor.text.length > 10000) {
+                      alert("Shorten the item to 10,000 characters.");
+                      return;
+                    }
+                    if (
+                      !editor.question &&
+                      editor.kind === "Agreed work" &&
+                      (original?.kind === "Excluded" ||
+                        analyze(editor.text).rows.some(
+                          (x) => x.kind === "Excluded",
+                        ) ||
+                        rows.some(
+                          (r) =>
+                            r.kind === "Excluded" &&
+                            editor.text
+                              .toLowerCase()
+                              .split(/\s+/)
+                              .some(
+                                (t) =>
+                                  t.length > 2 &&
+                                  ![
+                                    "the",
+                                    "and",
+                                    "with",
+                                    "for",
+                                    "add",
+                                    "include",
+                                    "should",
+                                    "must",
+                                  ].includes(t) &&
+                                  r.text.toLowerCase().includes(t),
+                              ),
+                        ))
+                    ) {
+                      alert(
+                        "Check the original exclusion. Change or remove it first, then add reviewed wording.",
+                      );
+                      return;
+                    }
+                    const x = { ...editor, manual: true };
+                    if (original) patch(x);
+                    else apply({ ...d, rows: [...d.rows, x] });
+                  }}
+                >
+                  Save item
+                </button>
+                {rows.some((x) => x.id === editor.id) &&
+                  editor.kind !== "Conflict" &&
+                  !editor.question && (
+                    <button onClick={() => patch({ ...editor, removed: true })}>
+                      Remove item
                     </button>
                   )}
-                </>
-              )}
-              {tab === "Export" && <pre>{format(draft)}</pre>}
-              <footer>
-                {["Brief", "Checks", "Questions"].map((t) => (
-                  <button
-                    key={t}
-                    className={t === "Brief" ? "primary" : ""}
-                    onClick={() => copy(format(draft, t))}
-                  >
-                    Copy {t.toLowerCase()}
-                  </button>
-                ))}
-              </footer>
-            </>
-          )}
-        </article>
+                <button onClick={() => edit(undefined)}>Cancel</button>
+              </dialog>
+            )}
+          </>
+        )}
       </main>
-      {current && (
-        <dialog
-          ref={(el) => {
-            if (el && !el.open) el.showModal();
-          }}
-          onCancel={closeReply}
-        >
-          <h2>Review a reply</h2>
-          <p>{current.question}</p>
-          <label>
-            Exact client reply
-            <textarea
-              maxLength={1500}
-              value={reply}
-              onChange={(e) => {
-                answer(e.target.value);
-                propose(false);
-              }}
-            />
-          </label>
-          {preview ? (
-            <>
-              <p>Before · {current.reply || "To be confirmed"}</p>
-              <p>After · {reply}</p>
-              <p>
-                This closes the question.{" "}
-                {current.key === "channel"
-                  ? "The confirmation check becomes “Verify the approved reply: " +
-                    reply +
-                    "” and resets to incomplete."
-                  : "Other checks stay unchanged."}
-              </p>
-              <button className="primary" onClick={apply}>
-                Accept reply
-              </button>
-            </>
-          ) : (
-            <button
-              className="primary"
-              disabled={!reply.trim()}
-              onClick={() => propose(true)}
-            >
-              Preview change
-            </button>
-          )}
-          <button
-            onClick={() => {
-              stash({ ...deferred, [current.id]: reply });
-              closeReply();
-            }}
-          >
-            Defer
-          </button>
-          <button
-            onClick={() => {
-              stash({ ...deferred, [current.id]: "" });
-              closeReply();
-            }}
-          >
-            Discard
-          </button>
-        </dialog>
-      )}
-      {copyText && (
-        <dialog
-          ref={(el) => {
-            if (el && !el.open) el.showModal();
-          }}
-          onCancel={() => inspect("")}
-        >
-          <label>
-            Copy manually
-            <textarea
-              id="copy"
-              readOnly
-              value={copyText}
-              onFocus={(e) => e.target.select()}
-            />
-          </label>
-          <button onClick={() => inspect("")}>Done</button>
-        </dialog>
-      )}
-      <div role="status" onClick={() => msg("")}>
-        {note}
-      </div>
+      <div className="print">{proof}</div>
     </>
   );
 }
