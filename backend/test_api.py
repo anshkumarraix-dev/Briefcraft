@@ -99,6 +99,19 @@ class Tests(unittest.TestCase):
         with patch.object(m, 'SERVICE', 'legacy'):
             self.assertEqual(m.database_headers()['Authorization'], 'Bearer legacy')
 
+    def test_credential_shapes_are_held_before_provider(self):
+        fixtures = ["sb_secret_" + "fixture" * 5, "AIza" + "fixture" * 5,
+                    "sk-" + "fixture" * 4, "eyJfixture123.fixture123.fixture123"]
+        with patch.multiple(m, KEY='test', MODEL='gemini-test', LIMIT=2), patch.object(m,'generate') as provider:
+            for token in fixtures:
+                for item in [dict(source={**self.data['source'], 'text':'Build a site. '+token}),
+                             dict(localDraft={'text':'Agreed work | '+token})]:
+                    response = self.post(**item)
+                    self.assertEqual(response.status_code, 422)
+                    self.assertNotIn(token,response.text)
+            self.reserve.assert_not_called()
+            provider.assert_not_called()
+
     def test_private_input_held_before_provider(self):
         with patch.multiple(m, KEY='test', MODEL='gemini-test', LIMIT=2), patch.object(m,'generate') as provider:
             for text in ['Internal only: confidential rate', 'Contact a@example.com', 'Password: demo']:
