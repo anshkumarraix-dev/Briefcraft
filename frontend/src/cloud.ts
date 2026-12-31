@@ -1,8 +1,8 @@
 import { row } from "./rules.ts";
 declare global {
-  const CONFIG: { api: string };
+  const CONFIG: { api: string; db: string; key: string };
 }
-export async function review(source: string, signal: AbortSignal) {
+export async function review(source: string, draft: string, signal: AbortSignal) {
   const operationId = crypto.randomUUID();
   const res = await fetch(CONFIG.api + "/api/v1/analyze", {
     method: "POST",
@@ -15,6 +15,7 @@ export async function review(source: string, signal: AbortSignal) {
       schemaVersion: 1,
       operationId,
       consent: true,
+      localDraft: { text: draft },
       source: { id: "s1", revision: 1, text: source },
     }),
   });
@@ -23,6 +24,8 @@ export async function review(source: string, signal: AbortSignal) {
   if (
     data.operationId !== operationId ||
     data.schemaVersion !== 1 ||
+    data.comparedDraft !== true ||
+    typeof data.partial !== "boolean" ||
     data.sourceId !== "s1" ||
     data.sourceRevision !== 1 ||
     !Array.isArray(data.findings) ||

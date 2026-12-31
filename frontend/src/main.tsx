@@ -1,4 +1,28 @@
-import { useState, useEffect, useRef } from "react";
+import { Publish, ClientReview } from "./Rooms";
+import { Simulator } from "./Simulator";
+import { Evidence, Untangle, CopyAction } from "./Evidence";
+import { flushSync } from "react-dom";
+import { Changes, trial } from "./Changes";
+import { Projects, Details } from "./Projects";
+import { clientMessage, handoff } from "./studioTools.ts";
+import { publicExcerpt, reviewOutline, reconcileReview } from "./secondPass.ts";
+import { Guide } from "./Guide";
+import { Clients } from "./Clients";
+import { field, industries } from "./industries.ts";
+import {
+  Smartphone,
+  PenTool,
+  Clapperboard,
+  Armchair,
+  Megaphone,
+  Camera,
+  Boxes,
+  CalendarDays,
+  NotebookPen,
+  PanelsTopLeft,
+  ArrowLeft,
+} from "lucide-react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowUpRight,
@@ -14,6 +38,8 @@ import {
 } from "lucide-react";
 import {
   analyze,
+  followUp,
+  clientText,
   checks,
   questions,
   format,
@@ -29,9 +55,65 @@ import {
 import { scenarios, examples } from "./Studio";
 import { review } from "./cloud";
 import "./style.css";
+import "./ink.css";
+import "./pact.css";
 
 const sample =
   "We need a booking page for Olive & Co. Keep it under ₹25,000 and launch by 10 May. No online payments. Could you take a deposit at checkout?";
+import olive from "./images/olive.webp";
+import restaurant from "./images/restaurant.webp";
+import workshop from "./images/workshop.webp";
+import catalogue from "./images/catalogue.webp";
+const projects = [
+  {
+    name: "Olive & Co.",
+    photo: olive,
+    request: sample,
+    quote: "We need a booking page.",
+    highlight: "No online payments.",
+    end: "Could we take a deposit at checkout?",
+    question: "How should guests pay the deposit?",
+  },
+  {
+    name: "Restaurant",
+    photo: restaurant,
+    request: examples[0][1],
+    quote: "Customers should be able to",
+    highlight: "book tables",
+    end: "and receive confirmation.",
+    question: "Is each table reserved instantly or after staff approval?",
+  },
+  {
+    name: "Workshop",
+    photo: workshop,
+    request: examples[1][1],
+    quote: "Build a workshop website. Add registration.",
+    highlight: "No login. Add login.",
+    end: "",
+    question: "Should guests register without an account?",
+  },
+  {
+    name: "Catalogue",
+    photo: catalogue,
+    request: examples[2][1],
+    quote: "Design a catalogue for our furniture store.",
+    highlight: "Add checkout if approved.",
+    end: "",
+    question: "Is checkout part of this release?",
+  },
+];
+const symbols = [
+  Smartphone,
+  PenTool,
+  Clapperboard,
+  Armchair,
+  Megaphone,
+  Camera,
+  Boxes,
+  CalendarDays,
+  NotebookPen,
+  PanelsTopLeft,
+];
 const save = (name: string, value: string) => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([value], { type: "text/plain" }));
@@ -58,8 +140,15 @@ function Source({
   let n = 0;
   const mark = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (mark.current?.getClientRects().length)
-      mark.current.scrollIntoView({ block: "nearest" });
+    if (mark.current?.getClientRects().length) {
+      const box = mark.current.closest(".letter")!;
+      if (innerWidth > 760)
+        box.scrollTop +=
+          mark.current.getBoundingClientRect().top -
+          box.getBoundingClientRect().top -
+          box.clientHeight * 0.35;
+      else mark.current.scrollIntoView({ block: "center" });
+    }
   }, [r?.id]);
   return (
     <>
@@ -109,7 +198,37 @@ function Source({
     </>
   );
 }
+function Proof({ text }: { text: string }) {
+  return (
+    <pre className="proof">
+      {text.split("\n").map((line, i, all) => (
+        <span
+          key={i}
+          className={
+            i === 0
+              ? "proofTitle"
+              : i === 1
+                ? "proofStatus"
+                : /^(Prepared for|Prepared by|Reference)   /.test(line)
+                  ? "proofMeta"
+                  : all[i - 1] === "" && line
+                    ? "proofHeading"
+                    : ""
+          }
+        >
+          {line}
+          {i < all.length - 1 ? "\n" : ""}
+        </span>
+      ))}
+    </pre>
+  );
+}
 function App() {
+  const [printText, printOnly] = useState("");
+  const [shortMessage, shorten] = useState(false);
+  const [voice, chooseVoice] = useState("Professional");
+  const [pickedProject, pickProject] = useState(-1);
+  const project = projects[pickedProject];
   const [revision, revise] = useState("");
   const [d, set] = useState<Draft>(),
     [source, type] = useState(""),
@@ -124,17 +243,33 @@ function App() {
     [manual, copyText] = useState(""),
     [mobile, show] = useState(false),
     [busy, wait] = useState(false),
-    [consent, agree] = useState(false),
+    [pass, status] = useState("Draft ready"),
     [hours, cost] = useState(["", "", ""]),
-    [outgoing, redact] = useState(""),
     [example, exampleSet] = useState(false);
+  const [reviewed, reviewedByMe] = useState(false);
   const task = useRef<AbortController | null>(null);
   const rows = d?.rows.filter((x) => !x.removed) || [],
     pending = questions(rows),
     active = rows.find((x) => x.id === id) || pending[0] || rows[0];
+  const ready =
+    !!d &&
+    !d.partial &&
+    checks(rows).length > 0 &&
+    !rows.some(
+      (x) =>
+        ["Conflict", "Missing", "Unclear"].includes(x.kind) &&
+        (!x.ai || x.selected),
+    );
   const picked = pending.filter((x) => x.selected),
-    proof = d ? format(d) : "",
-    qs = d ? format(d, "Questions") : "";
+    proof = d
+      ? handoff(
+          d,
+          reviewed &&
+            ready &&
+            pass === "Pactlume Intelligence · initial review complete",
+        )
+      : "",
+    qs = d ? clientMessage(d, shortMessage, voice) : "";
   useEffect(() => {
     function warn(e: BeforeUnloadEvent) {
       e.preventDefault();
@@ -144,11 +279,13 @@ function App() {
       window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty, reply, revision, editor]);
-  function reset() {
+  function stopReview() {
     task.current?.abort();
     task.current = null;
     wait(false);
-    agree(false);
+  }
+  function reset() {
+    reviewedByMe(false);
     edit(undefined);
     copyText("");
     say("");
@@ -166,7 +303,8 @@ function App() {
       cost(["", "", ""]);
       focus(r.id);
       choose(
-        ["budget", "deadline", "date", "style", "content"].includes(r.key)
+        ["budget", "deadline", "date", "style", "content"].includes(r.key) ||
+          r.key.startsWith("field-")
           ? "Constraints"
           : "Agreed work",
       );
@@ -174,6 +312,10 @@ function App() {
     return true;
   }
   function load(next?: Draft, isExample = false) {
+    chooseVoice("Professional");
+    shorten(false);
+    stopReview();
+    pickProject(-1);
     revise("");
     go("Brief");
     set(next);
@@ -184,7 +326,7 @@ function App() {
     focus("");
     cost(["", "", ""]);
     exampleSet(isExample);
-    redact("");
+    status(isExample ? "Practice brief" : CONFIG.api ? "Draft ready" : "Basic assessment · on this device");
   }
   function leave() {
     return (
@@ -200,14 +342,17 @@ function App() {
       alert("Split this project into smaller briefs before adding items.");
       return;
     }
+    stopReview();
     reset();
     if (reply) {
       change("");
       say("Draft changed. Recheck the decision before applying a reply.");
     }
-    if (d) hist([...history.slice(-19), d]);
+    status("Edited draft · check changes");
+    if (d) hist(next.ledger === d.ledger ? [...history.slice(-19), d] : []);
     set(next);
     flag(true);
+    exampleSet(false);
   }
   function patch(x: Row) {
     if (d)
@@ -225,8 +370,13 @@ function App() {
   function start(value: string, demo = false) {
     try {
       const a = analyze(value);
-      if (demo && value === sample) a.title = "Olive & Co.";
+      if (demo)
+        a.title =
+          projects.find((p) => p.request === value)?.name ??
+          industries.find((p) => p.example === value)?.name ??
+          a.title;
       load(a, demo);
+      if (!demo && CONFIG.api) void finish(a);
     } catch (e) {
       say((e as Error).message);
     }
@@ -234,89 +384,137 @@ function App() {
   async function copy(s: string) {
     try {
       await navigator.clipboard.writeText(s);
+      copyText("");
       say("Copied to clipboard.");
+      return true;
     } catch {
       copyText(s);
       say("Select the text below and copy it manually.");
+      requestAnimationFrame(() => {
+        const manual = document.querySelector<HTMLTextAreaElement>(
+          'textarea[aria-label="Copy manually"]',
+        );
+        manual?.focus();
+        manual?.select();
+      });
+      return false;
     }
   }
   function openLab(x: Row) {
     if (select(x)) go("ScopeLab");
   }
-  function aiOpen() {
-    if (!d) return;
-    go("Online review");
-    redact(
-      d.source
-        .replace(
-          /[^\n.!?]*(?:internal|confidential|private|secret|password|api key)[^\n]*/gi,
-          "[private]",
-        )
-        .replace(/[\w.+-]+@[\w.-]+|\+?[\d ()-]{8,}/g, "[redacted]"),
-    );
-  }
-  async function askAI() {
-    if (!d || !consent || busy) return;
+  async function finish(base: Draft) {
+    const excerpt = publicExcerpt(base.source);
+    const outline = reviewOutline(base.rows, excerpt);
+    if (!outline.text || !excerpt.replace(/\[[^\]]+\]/g, "").trim()) {
+      status("Basic assessment · limited source text");
+      return;
+    }
     const c = new AbortController();
     task.current = c;
     wait(true);
-    agree(false);
+    status("Pactlume Intelligence · checking details");
     try {
-      const res = await review(
-        outgoing,
+      const result = await review(
+        excerpt,
+        outline.text,
         AbortSignal.any([c.signal, AbortSignal.timeout(18000)]),
       );
       if (c.signal.aborted) return;
-      const accepted: Row[] = res.rows
-        .filter(
-          (x: Row) =>
-            d.source.includes(x.quote) &&
-            d.source.indexOf(x.quote) === d.source.lastIndexOf(x.quote) &&
-            !d.rows.some((y) => x.question === y.question),
-        )
-        .map((x: Row) => ({ ...x, start: d.source.indexOf(x.quote) }));
-      if (accepted.length) {
-        apply({ ...d, rows: [...d.rows, ...accepted] });
-        go("Questions");
-      }
-      say(
-        accepted.length +
-          " new questions. Review before selecting." +
-          (res.partial ? " Some suggestions were discarded." : ""),
+      const seen = new Set(
+        base.rows.map((r) => r.question.trim().toLowerCase()),
       );
+      let partial =
+        result.partial || !!outline.omitted || excerpt !== base.source;
+      const additional: Row[] = [];
+      for (const r of result.rows as Row[]) {
+        const pos = base.source.indexOf(r.quote);
+        if (
+          pos < 0 ||
+          base.source.lastIndexOf(r.quote) !== pos ||
+          publicExcerpt(r.question) !== r.question
+        ) {
+          partial = true;
+          continue;
+        }
+        const key = r.question.trim().toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        additional.push({ ...r, start: pos, selected: true });
+      }
+      if (base.rows.length + additional.length > 500) throw Error();
+      set((current) =>
+        current?.source === base.source
+          ? { ...current, rows: reconcileReview(current.rows, additional) }
+          : current,
+      );
+      if (additional.length) flag(true);
+      status(
+        partial
+          ? "Pactlume Intelligence · partial review"
+          : "Pactlume Intelligence · initial review complete",
+      );
+      if (additional.length)
+        say(
+          "Added " +
+            additional.length +
+            " clarification" +
+            (additional.length === 1 ? "" : "s") +
+            " to Questions.",
+        );
     } catch {
       if (!c.signal.aborted)
-        say("Online review unavailable. Your local brief is unchanged.");
+        status("Basic assessment · extended review unavailable");
     } finally {
-      if (task.current === c) wait(false);
+      if (task.current === c) {
+        task.current = null;
+        wait(false);
+      }
     }
   }
   const desk = tab === "Brief" || tab === "ScopeLab";
   const issue = pending.find((x) => x === active) || pending[0];
+  let issueError = "";
   const preview = () => {
     if (d && issue)
       try {
         return decide(d, issue, reply, mode);
-      } catch {
+      } catch (e) {
+        issueError = (e as Error).message;
         return undefined;
       }
   };
   const proposal = preview();
-  const revised = (() => {
+  const revised = useMemo(() => {
     try {
-      if (d && revision.trim())
-        return { ...analyze(d.source + "\n" + revision), title: d.title };
-    } catch {}
-    return undefined;
-  })();
+      if (d && revision.trim()) return followUp(d, revision);
+    } catch {
+      return undefined;
+    }
+  }, [d, revision]);
+  const peek = useMemo(() => {
+    if (d || !source.trim() || source.length > 2500) return;
+    try {
+      return analyze(source);
+    } catch {
+      return undefined;
+    }
+  }, [source, d]);
+  const protectedNote =
+    !!d &&
+    (clientText(d.source) !== d.source ||
+      proof.includes("[withheld") ||
+      proof.includes("[contact withheld]"));
   const summary = (x: Draft) => [
     ...x.rows
       .filter((r) => !r.removed && ["Constraints", "Excluded"].includes(r.kind))
       .map((r) => r.kind + " · " + r.text),
     ...checks(x.rows).map((r) => r.check),
   ];
-  const diff = (a: Draft, b: Draft) =>
-    summary(a).filter((t) => !summary(b).includes(t));
+  const diff = (a: Draft, b: Draft) => {
+    const known = new Set(summary(b));
+    return summary(a).filter((t) => !known.has(t));
+  };
   const compare =
     d && proposal ? (
       <div className="diff">
@@ -330,12 +528,13 @@ function App() {
         <p>Resolve · {issue?.question}</p>
       </div>
     ) : null;
-  const bars = ["Brief", "ScopeLab", "Checklist", "Questions"];
+  const bars = ["Brief", "ScopeLab", "Checklist", "Questions", "Changes"];
   return (
     <>
       <header>
         <div className="brand">
-          <i>B</i> BriefReady
+          <img src="/beacon.svg" width="27" height="35" alt="" />
+          Pactlume<sup>™</sup>
         </div>
         {d && (
           <nav>
@@ -353,9 +552,37 @@ function App() {
           </nav>
         )}
         <div className="actions">
-          <span className="local">
-            <LockKeyhole /> On this device
-          </span>
+          {!d && (
+            <span className="local">
+              <LockKeyhole /> Pactlume Intelligence
+            </span>
+          )}
+          <Guide />
+          <Projects
+            draft={d}
+            saved={() => flag(false)}
+            open={(item) => {
+              if (!leave()) return false;
+              load(item);
+              flag(false);
+              return true;
+            }}
+          />
+          {CONFIG.db && (
+            <Clients
+              draft={d}
+              saved={() => {
+                flag(false);
+                say("A copy was saved to Clients.");
+              }}
+              open={(item) => {
+                if (!leave()) return false;
+                load(item);
+                flag(false);
+                return true;
+              }}
+            />
+          )}
           {d && (
             <button className="outline" onClick={() => go("Client preview")}>
               Client preview <ArrowUpRight />
@@ -364,7 +591,20 @@ function App() {
         </div>
       </header>
       <main>
-        <div role="status">{msg}</div>
+        <div role="status" className={msg ? "notice" : ""}>
+          {msg}
+          {msg && (
+            <button
+              aria-label="Dismiss"
+              onClick={() => {
+                say("");
+                copyText("");
+              }}
+            >
+              ×
+            </button>
+          )}
+        </div>
         {manual && (
           <textarea
             readOnly
@@ -375,109 +615,291 @@ function App() {
           />
         )}
         {!d ? (
-          <div className="start">
-            <section>
-              <small>01 / New project</small>
-              <h1>Client request</h1>
+          <div className="intake">
+            <div className="intro">
+              <h1>
+                Know it before you <em>owe it.</em>
+              </h1>
               <p>
-                Paste the message as you received it. Keep the original wording.
+                Turn a client message into a clear brief. Catch the questions
+                that could change your quote.
               </p>
-              <textarea
-                aria-label="Client request"
-                placeholder="We need a booking page for our studio…"
-                value={source}
-                onChange={(e) => {
-                  type(e.target.value);
-                  flag(!!e.target.value);
-                  say("");
-                }}
-              />
-              <div className="line">
-                <span>{Array.from(source).length} / 10,000</span>
-                <button className="primary" onClick={() => start(source)}>
-                  Create brief <ArrowRight />
-                </button>
-              </div>
-              <p className="caption">
-                English rules run locally. Online questions are optional and
-                require consent. Nothing is saved automatically.
-              </p>
-            </section>
-            <aside>
-              <small>02 / Preview</small>
-              <h2>Project brief</h2>
-              <div className="paper">
-                {[
-                  "Confirmed work",
-                  "Decisions to review",
-                  "Delivery checklist",
-                ].map((t, i) => (
-                  <div className="ghost" key={t}>
-                    <span>0{i + 1}</span>
-                    {t}
-                  </div>
-                ))}
-              </div>
-              <button
-                className="link"
-                onClick={() => leave() && start(sample, true)}
-              >
-                Try Olive & Co. <ArrowUpRight />
-              </button>
-              <details>
-                <summary>Other examples</summary>
-                {examples.map(([label, v]) => (
-                  <button key={label} onClick={() => leave() && start(v, true)}>
-                    {label}
+            </div>
+            <div className="start">
+              <section>
+                <div className="line sectionTop">
+                  <h2>
+                    <FileText /> Client request
+                  </h2>
+                  <button
+                    className="outline"
+                    onClick={() => leave() && start(projects[1].request, true)}
+                  >
+                    Try a sample <ArrowUpRight />
                   </button>
-                ))}
-              </details>
-              <label className="file">
-                <FileText /> Reopen private project
-                <input
-                  type="file"
-                  accept=".json"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = "";
-                    if (file && leave())
-                      try {
-                        if (file.size > 3000000) throw Error();
-                        load(restore(await file.text()));
-                        flag(false);
-                      } catch {
-                        say("Choose a valid BriefReady project under 3 MB.");
-                      }
+                </div>
+                <textarea
+                  aria-label="Client request"
+                  placeholder="Paste the client’s email, chat or project notes here…"
+                  value={source}
+                  onChange={(e) => {
+                    type(e.target.value);
+                    flag(!!e.target.value);
+                    say("");
                   }}
                 />
-              </label>
-            </aside>
+                {CONFIG.api && (
+                  <div className="disclosure" id="processing">
+                    Use public or fictional text only. Creating a brief sends
+                    filtered text and a draft outline for automatic external AI
+                    review. Human review and product improvement may apply.
+                    <details>
+                      <summary>Privacy and processing</summary>
+                      <p>
+                        Google’s Gemini service processes this review. Filtering
+                        can miss private details. Never include personal or
+                        confidential information. Samples stay on this device.
+                        Saving online separately uses Supabase.
+                      </p>
+                    </details>
+                  </div>
+                )}
+                <div className="line">
+                  <span>{Array.from(source).length} / 10,000</span>
+                  <button
+                    className="primary"
+                    aria-describedby={CONFIG.api ? "processing" : undefined}
+                    onClick={() => start(source)}
+                  >
+                    Create brief <ArrowRight />
+                  </button>
+                </div>
+                <p className="caption">
+                  {CONFIG.api
+                    ? "English works best. Nothing saves automatically."
+                    : "Your request stays on this device unless you choose to share or save online."}
+                </p>
+                <Untangle />
+              </section>
+              <aside>
+                <small>
+                  {peek
+                    ? "02 / Live outline"
+                    : project
+                      ? "02 / Worked example"
+                      : "Explore the workspace"}
+                </small>
+                {!peek && !project ? (
+                  <div className="explore">
+                    <div className="triptych" hidden aria-hidden="true">
+                      {[workshop, catalogue, restaurant].map((src) => (
+                        <img key={src} src={src} alt="" />
+                      ))}
+                    </div>
+                    <button
+                      className="demoOrder"
+                      onClick={() => {
+                        if (!leave()) return;
+                        load(
+                          {
+                            ...analyze(
+                              "Create a catalogue page. Include a contact form. No online payments.",
+                            ),
+                            title: "The showroom catalogue",
+                            ledger: trial(),
+                          },
+                          true,
+                        );
+                        go("Changes");
+                      }}
+                    >
+                      <span>
+                        <small>CHANGE REQUEST　 /　 DEMO</small>“Can we add
+                        online payments?”
+                        <em>Compare the request and quote the extra work.</em>
+                      </span>
+                      <ArrowRight />
+                    </button>
+                    <h2>Try a sample brief</h2>
+                    <div className="industries">
+                      {industries.map((item, i) => {
+                        const Icon = symbols[i];
+                        return (
+                          <button
+                            key={item.name}
+                            onClick={() => leave() && start(item.example, true)}
+                          >
+                            <Icon />
+                            {item.name}
+                            <ChevronRight />
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button className="link" onClick={() => pickProject(0)}>
+                      Browse visual examples <ArrowUpRight />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {!peek && (
+                      <button onClick={() => pickProject(-1)}>
+                        <ArrowLeft />
+                        All industries
+                      </button>
+                    )}
+                    <div
+                      className={peek ? "stationery" : "stationery illustrated"}
+                      key={peek ? "input" : project.name}
+                    >
+                      {!peek && (
+                        <img
+                          className="cover"
+                          src={project.photo}
+                          width="1000"
+                          height="244"
+                          alt=""
+                        />
+                      )}
+                      <div className="leaf">
+                        <span>
+                          {peek
+                            ? (field(
+                                checks(peek.rows)
+                                  .map((r) => r.text)
+                                  .join(" "),
+                              )?.name ?? "Live preview")
+                            : project.name}
+                        </span>
+                        <i aria-hidden="true">B</i>
+                      </div>
+                      {peek ? (
+                        <>
+                          <h2>
+                            {checks(peek.rows).length} work{" "}
+                            {checks(peek.rows).length === 1 ? "item" : "items"}
+                          </h2>
+                          {checks(peek.rows)
+                            .slice(0, 3)
+                            .map((r, i) => (
+                              <p className="mini" key={i}>
+                                <Check />
+                                {clientText(r.text)}
+                              </p>
+                            ))}
+                          <div className="query">
+                            {questions(peek.rows)[0]
+                              ? clientText(questions(peek.rows)[0].question)
+                              : "Review wording and exclusions before sharing."}
+                          </div>
+                          <p className="caption">
+                            {questions(peek.rows).length} open decisions ·{" "}
+                            {
+                              peek.rows.filter((x) => x.kind === "Excluded")
+                                .length
+                            }{" "}
+                            exclusions
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <blockquote>
+                            “{project.quote} <mark>{project.highlight}</mark>
+                            {project.end && " " + project.end}”
+                          </blockquote>
+                          <div className="query">
+                            <small>One decision to clarify</small>
+                            {project.question}
+                          </div>
+                          <button
+                            className="link"
+                            onClick={() =>
+                              leave() && start(project.request, true)
+                            }
+                          >
+                            Try {project.name} <ArrowUpRight />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {!peek && (
+                      <div
+                        className="picker"
+                        role="group"
+                        aria-label="Preview an example"
+                      >
+                        {projects.map((p, i) => (
+                          <button
+                            key={p.name}
+                            aria-label={"Preview " + p.name}
+                            aria-pressed={i === pickedProject}
+                            onClick={() => pickProject(i)}
+                          >
+                            <img
+                              width="1000"
+                              height="244"
+                              alt=""
+                              src={p.photo}
+                            />
+                            <span>{p.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+                <label className="file">
+                  <FileText /> Reopen private project
+                  <input
+                    type="file"
+                    accept=".json"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file && leave())
+                        try {
+                          if (file.size > 3000000) throw Error();
+                          load(restore(await file.text()));
+                          flag(false);
+                        } catch {
+                          say("Choose a valid Pactlume project under 3 MB.");
+                        }
+                    }}
+                  />
+                </label>
+              </aside>
+            </div>
           </div>
         ) : (
           <>
             <div className="line title">
-              <h1>{d.title}</h1>
-              <button
-                aria-label="Rename project"
-                onClick={() => {
-                  const name = prompt("Project title", d.title)?.trim();
-                  if (name) apply({ ...d, title: name.slice(0, 150) });
-                }}
-              >
-                <PenLine />
-              </button>
-              <small>{example ? "Example · " : ""}Draft</small>
+              <div className="projectName">
+                {(d.client || d.reference) && (
+                  <small>
+                    {[d.client, d.reference].filter(Boolean).join("　 /　 ")}
+                  </small>
+                )}
+                <h1>{d.title}</h1>
+              </div>
+              <Details draft={d} update={apply} />
+              <small>
+                {example ? "Example" : dirty ? "Unsaved draft" : "Draft ready"}
+              </small>
               <div className="actions">
                 <button
-                  disabled={!history.length}
+                  disabled={
+                    !history.length || history.at(-1)?.ledger !== d.ledger
+                  }
                   onClick={() => {
                     if (
                       reply &&
                       !confirm("Undo and discard the unapplied reply?")
                     )
                       return;
+                    stopReview();
                     reset();
-                    set(history.at(-1));
+                    status("Edited draft · check changes");
+                    set({ ...history.at(-1)!, plan: d.plan });
                     flag(true);
                     hist(history.slice(0, -1));
                     focus("");
@@ -489,7 +911,7 @@ function App() {
                 </button>
                 <button
                   onClick={() => {
-                    save("BriefReady-private.json", JSON.stringify(d));
+                    save("Pactlume-private.json", JSON.stringify(d));
                     flag(false);
                     say(
                       "Private file includes the original and internal context. Unapplied replies and estimates are omitted.",
@@ -503,6 +925,30 @@ function App() {
                 </button>
               </div>
             </div>
+            {tab === "Brief" && (
+              <div className="secondPass">
+                <span>
+                  <strong role="status" className={busy ? "scanning" : ""}>
+                    {pass}
+                  </strong>{" "}
+                  · {pending.length} open{" "}
+                  {pending.length === 1 ? "question" : "questions"}
+                </span>
+                <div className="actions">
+                  <button onClick={() => go("Estimate")}>Compare plans</button>
+                  <button
+                    onClick={() =>
+                      go(pending.length ? "Questions" : "Client preview")
+                    }
+                  >
+                    {pending.length
+                      ? "Prepare client message"
+                      : "Review handoff"}{" "}
+                    <ArrowRight />
+                  </button>
+                </div>
+              </div>
+            )}
             {desk && (
               <div className="switch">
                 <button aria-pressed={mobile} onClick={() => show(true)}>
@@ -516,22 +962,29 @@ function App() {
             {desk && (
               <div className={"spread " + (mobile ? "left" : "right")}>
                 <section>
-                  <h2>Client request</h2>
+                  <h2>
+                    <FileText /> Original request
+                  </h2>
+                  <p className="sourceHint">
+                    Select a brief item to highlight its original wording.
+                  </p>
                   <Source
                     d={d}
-                    r={tab === "ScopeLab" ? issue : active}
+                    key={mobile ? "source" : "review"}
+                    r={
+                      tab === "ScopeLab"
+                        ? issue
+                        : active?.kind === "Missing"
+                          ? undefined
+                          : active
+                    }
                     select={(r) => {
                       select(r);
                       edit({ ...r });
                     }}
                   />
-                  {CONFIG.api && (
-                    <button className="link" onClick={aiOpen}>
-                      Optional Gemini questions
-                    </button>
-                  )}
                   <p className="caption">
-                    Local English rules · Check every decision before sharing.
+                    Confirm open decisions with the client before sharing.
                   </p>
                 </section>
                 <section className="sheet" key={tab}>
@@ -552,112 +1005,131 @@ function App() {
                           Request.
                         </p>
                       )}
-                      <div className="paper">
-                        {rows
-                          .filter((r) =>
-                            ["Agreed work", "Constraints", "Excluded"].includes(
-                              r.kind,
-                            ),
-                          )
-                          .map((r) => (
-                            <div
-                              key={r.id}
-                              className={
-                                "fact" + (id === r.id ? " highlighted" : "")
-                              }
-                            >
-                              <button
-                                onClick={() => {
-                                  if (select(r)) {
-                                    show(true);
-                                    if (innerWidth <= 760)
-                                      window.scrollTo(0, 0);
-                                  }
-                                }}
-                              >
-                                <span className="tick">
-                                  <Check />
-                                </span>
-                                <span>
-                                  <small>{r.kind}</small>
-                                  {r.text}
-                                </span>
-                              </button>
-                              <button
-                                aria-label={"Edit " + r.text}
-                                onClick={() => {
-                                  if (select(r)) edit({ ...r });
-                                }}
-                              >
-                                <PenLine />
-                              </button>
-                            </div>
-                          ))}
-                        {!checks(rows).length && (
+                      {protectedNote && (
+                        <p className="safety">
+                          <LockKeyhole />
+                          Private or contact wording detected. Check Client
+                          preview.
+                        </p>
+                      )}
+                      <div className="xray">
+                        <div className="line">
+                          <b>Project X-Ray</b>
+                          <small>
+                            {pending.length
+                              ? "Before you quote"
+                              : "Check the draft"}
+                          </small>
+                        </div>
+                        {!pending.length && (
                           <p>
-                            No deliverable confirmed yet. Review the request or
-                            add work.
+                            No open questions detected. Verify scope, price and
+                            dates before sharing.
                           </p>
                         )}
-                      </div>
-                      {pending.length ? (
-                        <div className="decision">
-                          <small>
-                            {pending.length} decision
-                            {pending.length !== 1 ? "s" : ""} to review
-                          </small>
-                          <h3>{issue.question}</h3>
-                          <p>{issue.reason}</p>
+                        {pending.slice(0, 3).map((r, i) => (
                           <button
-                            className="primary"
+                            key={r.id}
+                            className="queue"
+                            onClick={() => openLab(r)}
+                          >
+                            <b>0{i + 1}</b>
+                            <span>
+                              {clientText(r.question)}
+                              <small>
+                                {r.kind === "Conflict"
+                                  ? "Conflicting terms · settle before quoting"
+                                  : r.key === "calendar"
+                                    ? "Booking policy changes the build"
+                                    : r.key === "currency"
+                                      ? "Confirm the fee basis"
+                                      : r.key === "delivery-day"
+                                        ? "Avoid a date mismatch"
+                                        : r.kind === "Missing"
+                                          ? "To be confirmed"
+                                          : "Review the wording"}
+                              </small>
+                            </span>
+                            <ArrowRight />
+                          </button>
+                        ))}
+                      </div>
+                      <div className="copyTools">
+                        <CopyAction
+                          label="Copy brief"
+                          value={proof}
+                          copy={copy}
+                          primary
+                        />
+                        {picked.length > 0 && (
+                          <CopyAction
+                            label="Copy questions"
+                            value={format(d, "Questions")}
+                            copy={copy}
+                          />
+                        )}
+                      </div>
+                      <Evidence
+                        rows={rows}
+                        active={active}
+                        onSelect={(r) => {
+                          if (select(r) && innerWidth <= 760) {
+                            show(true);
+                            requestAnimationFrame(() =>
+                              document
+                                .querySelector(".switch")
+                                ?.scrollIntoView(),
+                            );
+                          }
+                        }}
+                        onEdit={(r) => {
+                          if (select(r)) edit({ ...r });
+                        }}
+                        onResolve={openLab}
+                      />
+                      {issue && (
+                        <div className="actions nextTools">
+                          <button onClick={() => openLab(issue)}>
+                            Review options <ArrowRight />
+                          </button>
+                          <button
                             onClick={() => {
                               if (select(issue)) {
                                 go("ScopeLab");
-                                say(
-                                  "Copy this question into your client conversation.",
-                                );
-                                copyText(
-                                  issue.question.replace(
-                                    /[\w.+-]+@[\w.-]+/g,
-                                    "[contact withheld]",
-                                  ),
-                                );
+                                copyText(clientText(issue.question));
                               }
                             }}
                           >
-                            Prepare question <ArrowRight />
-                          </button>
-                          <button onClick={() => openLab(issue)}>
-                            Review options
+                            Prepare question
                           </button>
                         </div>
-                      ) : (
-                        <p>
-                          Check your scope and exclusions in Client preview.
-                        </p>
                       )}
-                      {pending
-                        .filter((x) => x !== issue)
-                        .map((x) => (
-                          <button
-                            className="row"
-                            key={x.id}
-                            onClick={() => openLab(x)}
-                          >
-                            {x.question}
-                            <ChevronRight />
-                          </button>
-                        ))}
                     </>
                   ) : (
                     <>
-                      <h2>ScopeLab</h2>
+                      <div className="line">
+                        <h2>ScopeLab</h2>
+                        <button
+                          className="outline"
+                          onClick={() => go("Estimate")}
+                        >
+                          Compare plans
+                        </button>
+                      </div>
                       <details open={!issue}>
                         <summary>Compare a new request</summary>
+                        {d.ledger && (
+                          <button
+                            className="outline"
+                            onClick={() => go("Changes")}
+                          >
+                            Price against recorded scope <ArrowRight />
+                          </button>
+                        )}
                         <p>
-                          Compare the original plus a follow-up with the current
-                          draft. This is a fresh analysis. Manual edits,
-                          decisions and completed checks must be reviewed again.
+                          Paste a follow-up to see the impact. Existing edits
+                          and checks stay in place. Conflicting changes go back
+                          to review.
                         </p>
                         <label>
                           Follow-up message
@@ -688,17 +1160,20 @@ function App() {
                               onClick={() => {
                                 if (
                                   confirm(
-                                    "Rebuild from the combined messages? Existing edits and decisions will reset. You can undo this change.",
+                                    "Add this follow-up to your brief? You can undo the change.",
                                   )
                                 ) {
                                   apply(revised);
+                                  change("");
+                                  cost(["", "", ""]);
                                   focus("");
                                   revise("");
                                   go("Brief");
+                                  say("Follow-up added. Undo is available.");
                                 }
                               }}
                             >
-                              Rebuild draft
+                              Apply follow-up
                             </button>
                           </div>
                         )}
@@ -717,17 +1192,49 @@ function App() {
                             >
                               {pending.map((r) => (
                                 <option key={r.id} value={r.id}>
-                                  {r.question}
+                                  {pending.indexOf(r) + 1} of {pending.length} ·{" "}
+                                  {r.key?.replace("include-", "") || r.kind}
                                 </option>
                               ))}
                             </select>
                           </label>
-                          <h3>{issue.question}</h3>
-                          {affected(d, issue).map((x) => (
-                            <p key={x.id} className="note">
-                              {x.text}
+                          <h3>{clientText(issue.question)}</h3>
+                          {issue.kind === "Conflict" && (
+                            <p className="caption">
+                              Select a statement to draft your decision. Review
+                              it before applying.
                             </p>
-                          ))}
+                          )}
+                          {affected(d, issue).map((x) =>
+                            issue.kind === "Conflict" ? (
+                              <button
+                                key={x.id}
+                                className="option"
+                                onClick={() => {
+                                  focus(issue.id);
+                                  change(x.text);
+                                  choose(
+                                    /^(no |without|do not|cancel|remove)|cancel the/i.test(
+                                      x.text,
+                                    )
+                                      ? "Excluded"
+                                      : ["deadline", "budget"].includes(
+                                            issue.key,
+                                          )
+                                        ? "Constraints"
+                                        : "Agreed work",
+                                  );
+                                }}
+                              >
+                                {x.text}
+                                <ArrowRight />
+                              </button>
+                            ) : (
+                              <p key={x.id} className="note">
+                                {x.text}
+                              </p>
+                            ),
+                          )}
                           {Object.hasOwn(scenarios, issue.key) &&
                             scenarios[issue.key].map(([name, desc, task]) => (
                               <details key={name}>
@@ -768,18 +1275,11 @@ function App() {
                               </p>
                             )}
                           </details>
-                          <button
-                            onClick={() =>
-                              copy(
-                                issue.question.replace(
-                                  /[\w.+-]+@[\w.-]+/g,
-                                  "[contact withheld]",
-                                ),
-                              )
-                            }
-                          >
-                            Copy question
-                          </button>
+                          <CopyAction
+                            label="Copy question"
+                            value={clientText(issue.question)}
+                            copy={copy}
+                          />
                           <label>
                             Decision recorded by reviewer
                             <textarea
@@ -811,8 +1311,8 @@ function App() {
                           {compare}
                           {reply && !proposal && (
                             <p className="warn">
-                              Defer uncertainty. For a negative answer choose
-                              Excluded or Remove.
+                              {issueError ||
+                                "Enter the agreed wording, or defer this decision."}
                             </p>
                           )}
                           <button
@@ -845,126 +1345,268 @@ function App() {
                           </button>
                         </>
                       ) : (
-                        <p>
-                          No open questions. Return to Brief to edit the scope.
-                        </p>
+                        <p>No open decisions in the current draft.</p>
                       )}
                     </>
                   )}
                 </section>
               </div>
             )}
-            {!desk && (
-              <section className="single">
-                <h2>{tab}</h2>
-                {tab === "Questions" && (
-                  <>
-                    <p>
-                      {pending.length} shown · {picked.length} selected
-                    </p>
-                    {pending.map((x) => (
-                      <div className="fact" key={x.id}>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={x.selected}
-                            onChange={() =>
-                              patch({ ...x, selected: !x.selected })
-                            }
-                          />
-                          {x.ai ? "AI suggestion · " : ""}
-                          {x.question}
-                        </label>
-                        <button onClick={() => openLab(x)}>Resolve</button>
-                        <button onClick={() => edit({ ...x })}>Edit</button>
-                      </div>
-                    ))}
-                    <h3>Preview selected</h3>
-                    <pre>{qs}</pre>
-                    <button className="primary" onClick={() => copy(qs)}>
-                      Copy questions
-                    </button>
-                    <button onClick={() => save("Client-message.txt", qs)}>
-                      Download message
-                    </button>
-                  </>
-                )}
-                {tab === "Checklist" && (
-                  <>
-                    {!checks(rows).length && <p>No work confirmed yet.</p>}
-                    {checks(rows).map((r) => (
-                      <div className="fact" key={r.id}>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={r.done}
-                            onChange={() => patch({ ...r, done: !r.done })}
-                          />
-                          {r.check}
-                        </label>
-                        <button onClick={() => edit({ ...r })}>Edit</button>
-                      </div>
-                    ))}
-                    <button onClick={() => copy(format(d, "Checks"))}>
-                      Copy checks
-                    </button>
-                  </>
-                )}
-                {tab === "Client preview" && (
-                  <>
-                    <p>
-                      Only the text below is included. Check it for private
-                      details before sharing.
-                    </p>
-                    <pre>{proof}</pre>
-                    <button className="primary" onClick={() => copy(proof)}>
-                      Copy brief
-                    </button>
-                    <button onClick={() => save("Project-brief.txt", proof)}>
-                      Download text
-                    </button>
-                    <button onClick={() => window.print()}>Print / PDF</button>
-                  </>
-                )}
-                {tab === "Online review" && (
-                  <>
-                    <p>
-                      Gemini can suggest questions only. Your edited text goes
-                      to our API and Google. Free-tier data may be reviewed or
-                      used to improve products. Use public or synthetic examples
-                      only. Check the automatic redactions.
-                    </p>
-                    <label>
-                      Outgoing text
-                      <textarea
-                        disabled={busy}
-                        value={outgoing}
-                        onChange={(e) => {
-                          redact(e.target.value);
-                          agree(false);
-                        }}
-                      />
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={consent}
-                        onChange={(e) => agree(e.target.checked)}
-                      />
-                      I consent to sending this text once.
-                    </label>
+            {tab === "Changes" && (
+              <Changes
+                d={d}
+                printOrder={(text) => {
+                  flushSync(() => printOnly(text));
+                  try {
+                    window.print();
+                  } finally {
+                    printOnly("");
+                  }
+                }}
+                copy={copy}
+                save={save}
+                commit={(ledger) => {
+                  apply({ ...d, ledger });
+                }}
+              />
+            )}
+            {tab === "Estimate" && (
+              <Simulator
+                draft={d}
+                copy={copy}
+                back={() => go("Brief")}
+                update={(plan) => {
+                  set((current) => (current ? { ...current, plan } : current));
+                  flag(true);
+                }}
+              />
+            )}
+            {!desk && tab !== "Changes" && tab !== "Estimate" && (
+              <div className="reviewLayout">
+                <aside className="reviewRail">
+                  <small>PROJECT NOTES</small>
+                  <h2>
+                    {tab === "Questions"
+                      ? "Ask the client"
+                      : tab === "Checklist"
+                        ? "Verify delivery"
+                        : "Check the handoff"}
+                  </h2>
+                  <p>
+                    {tab === "Questions"
+                      ? "Select what to send. Use Resolve when you have an answer."
+                      : tab === "Checklist"
+                        ? "Tick a check only after you’ve verified the work. Edit vague checks before sharing."
+                        : "Compare this draft with the original. Leave unresolved decisions open."}
+                  </p>
+                  <button onClick={() => go("Brief")}>
+                    Agreed work{" "}
+                    <b>{rows.filter((r) => r.kind === "Agreed work").length}</b>
+                  </button>
+                  <button onClick={() => go("Checklist")}>
+                    Checks complete{" "}
+                    <b>
+                      {checks(rows).filter((r) => r.done).length} /{" "}
+                      {checks(rows).length}
+                    </b>
+                  </button>
+                  <button onClick={() => go("Questions")}>
+                    Open questions <b>{pending.length}</b>
+                  </button>
+                  {issue && (
                     <button
-                      disabled={!consent || busy || !outgoing.trim()}
-                      onClick={askAI}
+                      className="resolveFirst"
+                      onClick={() => openLab(issue)}
                     >
-                      {busy ? "Reviewing…" : "Send for questions"}
+                      Review in ScopeLab <ArrowRight />
                     </button>
-                  </>
-                )}
-                <button className="link" onClick={() => go("Brief")}>
-                  Back to editing
-                </button>
-              </section>
+                  )}
+                </aside>
+                <section className="single">
+                  <h2>{tab}</h2>
+                  {tab === "Client preview" && (
+                    <button
+                      className="contractLink"
+                      onClick={() => go("Changes")}
+                    >
+                      {d.ledger
+                        ? "Review agreement and changes"
+                        : "Already agreed? Record scope and fee"}{" "}
+                      <ArrowRight />
+                    </button>
+                  )}
+                  {tab === "Questions" && (
+                    <>
+                      <p>
+                        {pending.length
+                          ? picked.length +
+                            " of " +
+                            pending.length +
+                            " selected · Use Resolve to record a client reply."
+                          : "No open questions. Review the brief before sharing."}
+                      </p>
+                      {pending.map((x) => (
+                        <div className="fact" key={x.id}>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={x.selected}
+                              onChange={() =>
+                                patch({ ...x, selected: !x.selected })
+                              }
+                            />
+                            {x.ai ? "Suggested question · " : ""}
+                            {x.question}
+                          </label>
+                          <button onClick={() => openLab(x)}>Resolve</button>
+                          <button onClick={() => edit({ ...x })}>Edit</button>
+                        </div>
+                      ))}
+                      {pending.length > 0 && (
+                        <>
+                          <div className="messageBar">
+                            <h3>Client message</h3>
+                            <div>
+                              <button
+                                aria-pressed={!shortMessage}
+                                onClick={() => shorten(false)}
+                              >
+                                Email
+                              </button>
+                              <button
+                                aria-pressed={shortMessage}
+                                onClick={() => shorten(true)}
+                              >
+                                Short message
+                              </button>
+                            </div>
+                          </div>
+                          <label>
+                            Message style
+                            <select
+                              aria-label="Message style"
+                              value={voice}
+                              onChange={(e) => chooseVoice(e.target.value)}
+                            >
+                              {[
+                                "Professional",
+                                "Friendly",
+                                "Direct",
+                                "Hinglish introduction",
+                              ].map((t) => (
+                                <option key={t}>{t}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <pre>{qs}</pre>
+                          <CopyAction
+                            primary
+                            disabled={!picked.length}
+                            label="Copy questions"
+                            value={qs}
+                            copy={copy}
+                          />
+                          <button
+                            disabled={!picked.length}
+                            onClick={() => save("Client-message.txt", qs)}
+                          >
+                            Download message
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
+                  {tab === "Checklist" && (
+                    <>
+                      {!checks(rows).length && <p>No work confirmed yet.</p>}
+                      {checks(rows).map((r) => (
+                        <div className="fact" key={r.id}>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={r.done}
+                              onChange={() => patch({ ...r, done: !r.done })}
+                            />
+                            {r.check}
+                          </label>
+                          <button onClick={() => edit({ ...r })}>Edit</button>
+                        </div>
+                      ))}
+                      <button onClick={() => copy(format(d, "Checks"))}>
+                        Copy checks
+                      </button>
+                    </>
+                  )}
+                  {tab === "Client preview" && (
+                    <>
+                      <div className="safety">
+                        <LockKeyhole />
+                        <span>
+                          {protectedNote
+                            ? "Private or contact wording detected. Check redactions, prices and names before sharing."
+                            : "Check scope, prices and private details. Only the document below goes into your export."}
+                        </span>
+                      </div>
+                      <Proof text={proof} />
+                      {!busy && <Publish text={proof} copy={copy} />}
+                      {d.ledger ? (
+                        <p className="caption">
+                          This export uses recorded terms and accepted changes.
+                          Working edits stay in Brief. Verify the record before
+                          sharing.
+                        </p>
+                      ) : ready &&
+                        pass ===
+                          "Pactlume Intelligence · initial review complete" ? (
+                        <label className="reviewCheck">
+                          <input
+                            type="checkbox"
+                            checked={reviewed}
+                            onChange={(e) => reviewedByMe(e.target.checked)}
+                          />
+                          I checked the scope, amounts and private details for
+                          this export.
+                        </label>
+                      ) : (
+                        <div className="checkNext">
+                          <span>
+                            Draft only · {pass} ·{" "}
+                            {d.partial
+                              ? "Review the original wording"
+                              : pending.length
+                                ? pending.length + " open decisions"
+                                : "Check deliverables and unresolved wording"}
+                          </span>
+                          <button
+                            className="link"
+                            onClick={() =>
+                              issue ? openLab(issue) : go("Brief")
+                            }
+                          >
+                            {issue ? "Resolve next" : "Review brief"}{" "}
+                            <ArrowRight />
+                          </button>
+                        </div>
+                      )}
+                      <CopyAction
+                        label="Copy brief"
+                        value={proof}
+                        copy={copy}
+                        primary
+                      />
+                      <button onClick={() => save("Project-brief.txt", proof)}>
+                        Download text
+                      </button>
+                      <button onClick={() => window.print()}>
+                        Print / PDF
+                      </button>
+                    </>
+                  )}
+                  <button className="link" onClick={() => go("Brief")}>
+                    Back to editing
+                  </button>
+                </section>
+              </div>
             )}
             {editor && (
               <dialog
@@ -1107,8 +1749,18 @@ function App() {
           </>
         )}
       </main>
-      <div className="print">{proof}</div>
+      {d && (
+        <div className="print" aria-hidden="true">
+          <Proof text={printText || proof} />
+        </div>
+      )}
     </>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+const ticket = location.hash.startsWith("#review/")
+  ? location.hash.slice(8)
+  : null;
+if (ticket !== null) history.replaceState(null, "", location.pathname);
+createRoot(document.getElementById("root")!).render(
+  ticket !== null ? <ClientReview code={ticket} /> : <App />,
+);

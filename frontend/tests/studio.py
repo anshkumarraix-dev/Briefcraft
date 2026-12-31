@@ -1,0 +1,58 @@
+"""Local studio workflow. Sample only, no network provider."""
+from playwright.sync_api import sync_playwright
+import os
+from pathlib import Path
+out=Path(os.getenv("RESULTS","validation/studio"))
+out.mkdir(parents=True,exist_ok=True)
+with sync_playwright() as pw:
+ b=pw.chromium.launch(executable_path=os.getenv("CHROMIUM","/usr/bin/chromium"))
+ for w in (1440,390,320):
+  p=b.new_page(viewport=dict(width=w,height=880),reduced_motion='reduce')
+  p.set_default_timeout(4000)
+  p.on('dialog',lambda d:d.accept())
+  sent=[]
+  p.on('request',lambda r:sent.append(r.url) if r.method=='POST' else None)
+  p.goto("http://localhost:5173")
+  def click(n):p.get_by_role("button",name=n,exact=True).click()
+  def snap(n):
+   assert p.evaluate("document.documentElement.scrollWidth<=innerWidth")
+   p.screenshot(path=out/f"{w}-studio-{n}.png",full_page=True)
+  click('Got it')
+  click('Video production')
+  click('Project details')
+  for label,value in [('Project name','Spring campaign'),('Your studio','Fieldwork'),('Client or organisation','Marigold'),('Reference','Film 04')]:
+   p.get_by_label(label,exact=True).fill(value)
+  click('Update details')
+  click('Prepare client message')
+  assert 'Hi Marigold' in p.locator('main pre').inner_text()
+  click('Short message')
+  assert 'numbered reply' in p.locator('main pre').inner_text()
+  click('Email')
+  snap('message')
+  click('Projects')
+  assert p.get_by_role('button',name='Save version here').is_disabled()
+  p.get_by_label('Keep a copy',exact=False).check()
+  click('Save version here')
+  click('Close')
+  click('Project details')
+  p.get_by_label('Reference',exact=True).fill('Film 05')
+  click('Update details')
+  click('Projects')
+  click('Compare')
+  assert 'Film 05' in p.locator('.version').inner_text()
+  snap('compare')
+  click('Close')
+  p.reload()
+  click('Projects')
+  p.get_by_label('Search projects').fill("Marigold")
+  click('Open version')
+  click('Client preview')
+  proof=p.locator('main pre').inner_text()
+  assert all(x in proof for x in ['Fieldwork','Marigold','Film 04','Spring campaign'])
+  snap('handoff')
+  click('Projects')
+  click('Delete')
+  assert p.locator('.version').count()==0 and not sent
+  print('PASS studio',w)
+  p.close()
+ b.close()

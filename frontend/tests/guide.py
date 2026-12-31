@@ -1,0 +1,40 @@
+"""Check first use, persisted dismissal and reopening with a long request."""
+from playwright.sync_api import sync_playwright
+import os
+from pathlib import Path
+out=Path(os.getenv('RESULTS','validation/guide'))
+out.mkdir(parents=True,exist_ok=True)
+with sync_playwright() as pw:
+ b=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM','/usr/bin/chromium'))
+ for w in (1920,1366,390,320):
+  p=b.new_page(viewport=dict(width=w,height=910 if w>760 else 740),reduced_motion='reduce')
+  p.set_default_timeout(3000)
+  p.goto('http://localhost:5173')
+  def snap(n):
+   p.evaluate('async()=>await document.fonts.ready')
+   assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
+   p.screenshot(path=out/f'{w}-{n}.png')
+  def click(n):p.get_by_role('button',name=n,exact=True).click()
+  p.locator('.guide').wait_for()
+  snap('guide')
+  click('Got it')
+  p.locator(".guide").wait_for(state="hidden")
+  p.reload()
+  p.locator('.guideOpen').wait_for()
+  assert not p.locator('.guide').is_visible()
+  click('Quick guide')
+  p.keyboard.press('Escape')
+  p.get_by_label('Client request').fill('Create a workshop website. Include a booking calendar. No online payments. Could we take a deposit at checkout? Budget ₹35,000. Launch by 15 March. Deadline: 30 March.\n\nAdd a contact form. Include a gallery. Send a confirmation email. Actually, cancel the confirmation email. We need a schedule and a map.\n\nDeliver three posters and a video. Include a registration form. Design a logo. Make it premium.')
+  click('Create brief')
+  p.locator("dialog[open]").wait_for(state="hidden")
+  p.locator('.queue').first.wait_for()
+  snap('long')
+  p.locator('.queue').first.click()
+  p.get_by_role('heading',name='ScopeLab',exact=True).wait_for()
+  click('Checklist')
+  snap('tasks')
+  click('Questions')
+  snap('questions')
+  print('PASS',w)
+  p.close()
+ b.close()

@@ -1,3 +1,4 @@
+import { industries } from "./industries.ts";
 export const examples = [
   [
     "Restaurant",
@@ -98,3 +99,13 @@ scenarios.deposit = [
     "Review the previous exclusion and agree on refunds, payment handling and schedule.",
   ],
 ];
+
+for (const item of industries) {
+  scenarios["field-" + item.name] = item.options.map((option, i) => [
+    option,
+    i
+      ? "Review any additional effort and dependencies with the client."
+      : "Start with the smaller handoff and agree on its boundaries.",
+    item.check,
+  ]);
+}
