@@ -242,7 +242,7 @@ def admit(review, text):
 
 @api.post("/api/v1/analyze")
 async def analyze(a: Analyze):
-    if re.search(r"\b(?:internal|confidential|password|secret|api key|our margin)\b|[\w.+-]+@[\w.-]+",
+    if re.search(r"\b(?:internal|confidential|password|secret|api key|our margin)\b|[\w.+-]+@[\w.-]+|\b(?:sb_secret_[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b",
                  a.source.text + "\n" + (a.localDraft.text if a.localDraft else ""), re.I):
         return error("redact_first", 422)
     if not KEY or not LIMIT or not re.fullmatch(r"gemini-[a-z0-9.-]+", MODEL):
